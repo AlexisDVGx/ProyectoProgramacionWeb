@@ -128,7 +128,7 @@ export default function App() {
         <div className="w-full max-w-md bg-white rounded-2xl shadow-lg p-6 border border-slate-200">
           <div className="text-center mb-6">
             <img src="/pwa-icon.svg" alt="Logo" className="w-16 h-16 mx-auto mb-3" />
-            <h1 className="text-2xl font-bold text-slate-800">Mis Cobros y Tandas</h1>
+            <h1 className="text-2xl font-bold text-slate-800">Mis Cobros</h1>
             <p className="text-sm text-slate-500">Control móvil inteligente (Online y Offline)</p>
           </div>
 
