@@ -1,9 +1,11 @@
-import webpush from 'web-push';
+import * as webpushModule from 'web-push';
 import { query } from '../config/db.js';
+
+const webpush = webpushModule.default || webpushModule;
 
 if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:admin@aromasybienestar.com',
+    process.env.VAPID_SUBJECT || 'mailto:dvg310706@gmail.com',
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
