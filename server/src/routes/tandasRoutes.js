@@ -6,6 +6,8 @@ import {
   addPagoTanda,
   marcarEntregaTurno,
   finalizarTanda,
+  deleteTanda,
+  deleteParticipanteTanda,
 } from '../controllers/tandasController.js';
 import { verifyToken } from '../middlewares/authMiddleware.js';
 import { validateRequest } from '../middlewares/errorHandler.js';
@@ -23,6 +25,11 @@ router.post(
     body('frecuencia').isIn(['SEMANAL', 'QUINCENAL']),
     body('total_rondas').isInt({ min: 2 }),
     body('fecha_inicio').isISO8601(),
+    body('participantes').optional().isArray(),
+    body('participantes.*.nombre').trim().notEmpty(),
+    body('participantes.*.telefono').trim().notEmpty(),
+    body('participantes.*.numero_turno').isInt({ min: 1 }),
+    body('participantes.*.cliente_id').optional({ nullable: true }).isInt(),
     validateRequest,
   ],
   createTanda
@@ -47,5 +54,13 @@ router.patch(
 );
 
 router.patch('/:id/finalizar', [param('id').isInt(), validateRequest], finalizarTanda);
+
+router.delete('/:id', [param('id').isInt(), validateRequest], deleteTanda);
+
+router.delete(
+  '/:id/participantes/:participanteId',
+  [param('id').isInt(), param('participanteId').isInt(), validateRequest],
+  deleteParticipanteTanda
+);
 
 export default router;

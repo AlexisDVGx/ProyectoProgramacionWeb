@@ -72,13 +72,12 @@ export const createVenta = async (req, res, next) => {
 export const addAbono = async (req, res, next) => {
   const client = await getClient();
   try {
-    const { id } = req.params; // venta_id
+    const { id } = req.params;
     const { monto, notas, folio, sync_uuid } = req.body;
     const montoAbono = Number(Number(monto).toFixed(2));
 
     await client.query('BEGIN');
 
-    // Si el abono ya se sincronizó previamente por sync_uuid, evitar duplicarlo
     if (sync_uuid) {
       const dupCheck = await client.query('SELECT * FROM abonos WHERE sync_uuid = $1', [sync_uuid]);
       if (dupCheck.rows.length > 0) {
@@ -136,6 +135,79 @@ export const addAbono = async (req, res, next) => {
       abono: abonoRes.rows[0],
       venta: ventaUpdated.rows[0],
     });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client.release();
+  }
+};
+
+export const deleteVenta = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const result = await query(
+      `DELETE FROM ventas_credito v
+       USING clientes c
+       WHERE v.cliente_id = c.id
+         AND v.id = $1
+         AND c.usuario_id = $2
+       RETURNING v.id`,
+      [id, req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ ok: false, mensaje: 'Venta no encontrada.' });
+    }
+
+    res.json({ ok: true, id: Number(id), mensaje: 'Cuenta eliminada correctamente.' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteAbono = async (req, res, next) => {
+  const client = await getClient();
+  try {
+    const { id, abonoId } = req.params;
+
+    await client.query('BEGIN');
+
+    const checkRes = await client.query(
+      `SELECT a.id, a.monto, v.monto_total, v.saldo_pendiente
+       FROM abonos a
+       JOIN ventas_credito v ON a.venta_id = v.id
+       JOIN clientes c ON v.cliente_id = c.id
+       WHERE a.id = $1 AND v.id = $2 AND c.usuario_id = $3
+       FOR UPDATE`,
+      [abonoId, id, req.user.id]
+    );
+
+    if (checkRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ ok: false, mensaje: 'Abono no encontrado.' });
+    }
+
+    const { monto, monto_total, saldo_pendiente } = checkRes.rows[0];
+    const nuevoSaldo = Math.min(
+      Number(monto_total),
+      Number((Number(saldo_pendiente) + Number(monto)).toFixed(2))
+    );
+    const nuevoEstado = nuevoSaldo > 0 ? 'PENDIENTE' : 'LIQUIDADO';
+
+    await client.query('DELETE FROM abonos WHERE id = $1', [abonoId]);
+
+    const ventaUpdated = await client.query(
+      `UPDATE ventas_credito
+       SET saldo_pendiente = $1, estado = $2
+       WHERE id = $3
+       RETURNING *`,
+      [nuevoSaldo, nuevoEstado, id]
+    );
+
+    await client.query('COMMIT');
+    res.json({ ok: true, id: Number(abonoId), venta: ventaUpdated.rows[0] });
   } catch (error) {
     await client.query('ROLLBACK');
     next(error);

@@ -9,6 +9,8 @@ import ventasRoutes from './src/routes/ventasRoutes.js';
 import tandasRoutes from './src/routes/tandasRoutes.js';
 import gastosRoutes from './src/routes/gastosRoutes.js';
 import syncAndPublicRoutes from './src/routes/syncAndPublicRoutes.js';
+import notificacionesRoutes from './src/routes/notificacionesRoutes.js';
+import { procesarNotificacionesDiarias } from './src/controllers/notificacionesController.js';
 import { errorHandler } from './src/middlewares/errorHandler.js';
 
 dotenv.config();
@@ -53,6 +55,7 @@ app.use('/api/clientes', clientesRoutes);
 app.use('/api/ventas', ventasRoutes);
 app.use('/api/tandas', tandasRoutes);
 app.use('/api/gastos', gastosRoutes);
+app.use('/api/notificaciones', notificacionesRoutes);
 app.use('/api', syncAndPublicRoutes);
 
 app.use((req, res) => {
@@ -60,6 +63,16 @@ app.use((req, res) => {
 });
 
 app.use(errorHandler);
+
+// Verificador horario de respaldo (envía notificaciones diarias a partir de las 9:00 AM sin duplicar en el mismo día)
+setInterval(() => {
+  const horaActual = new Date().getHours();
+  if (horaActual >= 9) {
+    procesarNotificacionesDiarias().catch((err) =>
+      console.error('Error en cron de notificaciones:', err.message)
+    );
+  }
+}, 60 * 60 * 1000);
 
 app.listen(PORT, () => {
   console.log(`Servidor corriendo en http://localhost:${PORT}`);

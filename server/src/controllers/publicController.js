@@ -35,32 +35,14 @@ export const getEstadoCuentaPublico = async (req, res, next) => {
       [cliente.id]
     );
 
-    const tandasRes = await query(
-      `SELECT tp.id AS participante_id, tp.numero_turno, tp.fecha_entrega_estimada, tp.entregado,
-              t.nombre AS tanda_nombre, t.monto_aportacion, t.frecuencia, t.total_rondas
-       FROM tanda_participantes tp
-       JOIN tandas t ON tp.tanda_id = t.id
-       WHERE tp.cliente_id = $1`,
-      [cliente.id]
-    );
-
-    const pagosTandaRes = await query(
-      `SELECT pg.id, pg.participante_id, pg.numero_ronda, pg.monto_pagado, pg.fecha_pago, pg.folio
-       FROM tanda_pagos pg
-       JOIN tanda_participantes tp ON pg.participante_id = tp.id
-       WHERE tp.cliente_id = $1
-       ORDER BY pg.numero_ronda ASC`,
-      [cliente.id]
-    );
-
     res.json({
       ok: true,
       negocio: cliente.negocio_nombre,
       cliente: { nombre: cliente.nombre, telefono: cliente.telefono },
       ventas: ventasRes.rows,
       abonos: abonosRes.rows,
-      tandas: tandasRes.rows,
-      tanda_pagos: pagosTandaRes.rows,
+      tandas: [],
+      tanda_pagos: [],
     });
   } catch (error) {
     next(error);

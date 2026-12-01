@@ -1,6 +1,12 @@
 import { Router } from 'express';
 import { body, param } from 'express-validator';
-import { getVentas, createVenta, addAbono } from '../controllers/ventasController.js';
+import {
+  getVentas,
+  createVenta,
+  addAbono,
+  deleteVenta,
+  deleteAbono,
+} from '../controllers/ventasController.js';
 import { verifyToken } from '../middlewares/authMiddleware.js';
 import { validateRequest } from '../middlewares/errorHandler.js';
 
@@ -31,6 +37,14 @@ router.post(
     validateRequest,
   ],
   addAbono
+);
+
+router.delete('/:id', [param('id').isInt(), validateRequest], deleteVenta);
+
+router.delete(
+  '/:id/abonos/:abonoId',
+  [param('id').isInt(), param('abonoId').isInt(), validateRequest],
+  deleteAbono
 );
 
 export default router;

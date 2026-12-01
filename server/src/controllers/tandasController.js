@@ -11,17 +11,18 @@ export const getTandas = async (req, res, next) => {
     );
 
     const participantesRes = await query(
-      `SELECT tp.*, c.nombre AS cliente_nombre, c.telefono AS cliente_telefono, c.token_acceso
+      `SELECT tp.*,
+              tp.nombre AS cliente_nombre,
+              tp.telefono AS cliente_telefono
        FROM tanda_participantes tp
        JOIN tandas t ON tp.tanda_id = t.id
-       JOIN clientes c ON tp.cliente_id = c.id
        WHERE t.usuario_id = $1
        ORDER BY tp.tanda_id, tp.numero_turno ASC`,
       [req.user.id]
     );
 
     const pagosRes = await query(
-      `SELECT pg.*, tp.tanda_id, tp.cliente_id, tp.numero_turno
+      `SELECT pg.*, tp.tanda_id, tp.cliente_id, tp.nombre AS participante_nombre, tp.numero_turno
        FROM tanda_pagos pg
        JOIN tanda_participantes tp ON pg.participante_id = tp.id
        JOIN tandas t ON tp.tanda_id = t.id
@@ -61,10 +62,18 @@ export const createTanda = async (req, res, next) => {
     if (Array.isArray(participantes)) {
       for (const p of participantes) {
         const pRes = await client.query(
-          `INSERT INTO tanda_participantes (tanda_id, cliente_id, numero_turno, fecha_entrega_estimada)
-           VALUES ($1, $2, $3, $4)
-           RETURNING *`,
-          [tanda.id, p.cliente_id, p.numero_turno, p.fecha_entrega_estimada || null]
+          `INSERT INTO tanda_participantes
+             (tanda_id, cliente_id, nombre, telefono, numero_turno, fecha_entrega_estimada)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING *, nombre AS cliente_nombre, telefono AS cliente_telefono`,
+          [
+            tanda.id,
+            p.cliente_id || null,
+            p.nombre.trim(),
+            p.telefono.trim(),
+            p.numero_turno,
+            p.fecha_entrega_estimada || null,
+          ]
         );
         participantesInsertados.push(pRes.rows[0]);
       }
@@ -82,7 +91,7 @@ export const createTanda = async (req, res, next) => {
 
 export const addPagoTanda = async (req, res, next) => {
   try {
-    const { id } = req.params; // tanda_id
+    const { id } = req.params;
     const { participante_id, numero_ronda, monto_pagado, folio, sync_uuid } = req.body;
 
     const checkRes = await query(
@@ -124,7 +133,7 @@ export const marcarEntregaTurno = async (req, res, next) => {
        SET entregado = $1
        FROM tandas t
        WHERE tp.tanda_id = t.id AND tp.id = $2 AND t.id = $3 AND t.usuario_id = $4
-       RETURNING tp.*`,
+       RETURNING tp.*, tp.nombre AS cliente_nombre, tp.telefono AS cliente_telefono`,
       [Boolean(entregado), participanteId, id, req.user.id]
     );
 
@@ -135,9 +144,6 @@ export const marcarEntregaTurno = async (req, res, next) => {
   } catch (error) {
     next(error);
   }
-
-
-  
 };
 
 export const finalizarTanda = async (req, res, next) => {
@@ -157,6 +163,50 @@ export const finalizarTanda = async (req, res, next) => {
     }
 
     res.json({ ok: true, tanda: result.rows[0] });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteTanda = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const result = await query(
+      'DELETE FROM tandas WHERE id = $1 AND usuario_id = $2 RETURNING id',
+      [id, req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ ok: false, mensaje: 'Tanda no encontrada.' });
+    }
+
+    res.json({ ok: true, id: Number(id), mensaje: 'Tanda eliminada correctamente.' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteParticipanteTanda = async (req, res, next) => {
+  try {
+    const { id, participanteId } = req.params;
+
+    const result = await query(
+      `DELETE FROM tanda_participantes tp
+       USING tandas t
+       WHERE tp.tanda_id = t.id
+         AND tp.id = $1
+         AND t.id = $2
+         AND t.usuario_id = $3
+       RETURNING tp.id`,
+      [participanteId, id, req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ ok: false, mensaje: 'Participante no encontrado.' });
+    }
+
+    res.json({ ok: true, id: Number(participanteId) });
   } catch (error) {
     next(error);
   }

@@ -13,9 +13,13 @@ export const pullAllData = async (req, res, next) => {
         `SELECT a.* FROM abonos a JOIN ventas_credito v ON a.venta_id = v.id JOIN clientes c ON v.cliente_id = c.id WHERE c.usuario_id = $1`,
         [userId]
       ),
-      query('SELECT * FROM tandas WHERE usuario_id = $1', [userId]),
+      query('SELECT * FROM tandas WHERE usuario_id = $1 ORDER BY estado ASC, creado_en DESC', [userId]),
       query(
-        `SELECT tp.* FROM tanda_participantes tp JOIN tandas t ON tp.tanda_id = t.id WHERE t.usuario_id = $1`,
+        `SELECT tp.*, tp.nombre AS cliente_nombre, tp.telefono AS cliente_telefono
+         FROM tanda_participantes tp
+         JOIN tandas t ON tp.tanda_id = t.id
+         WHERE t.usuario_id = $1
+         ORDER BY tp.tanda_id, tp.numero_turno ASC`,
         [userId]
       ),
       query(
@@ -47,11 +51,36 @@ export const pushOfflineBatch = async (req, res, next) => {
   const client = await getClient();
   try {
     const userId = req.user.id;
-    const { clientes = [], ventas = [], abonos = [], tanda_pagos = [], gastos = [], tandas_finalizadas = [], } = req.body;
+    const {
+      clientes = [],
+      ventas = [],
+      abonos = [],
+      tanda_pagos = [],
+      gastos = [],
+      tandas_finalizadas = [],
+      eliminaciones = {},
+    } = req.body;
 
     await client.query('BEGIN');
 
-    // 1. Sincronizar clientes nuevos creados offline (usando token_acceso como llave natural)
+    // 0. Procesar eliminaciones registradas offline
+    for (const id of eliminaciones.tandas || []) {
+      await client.query('DELETE FROM tandas WHERE id = $1 AND usuario_id = $2', [id, userId]);
+    }
+    for (const id of eliminaciones.clientes || []) {
+      await client.query('UPDATE clientes SET activo = FALSE WHERE id = $1 AND usuario_id = $2', [id, userId]);
+    }
+    for (const id of eliminaciones.ventas || []) {
+      await client.query(
+        'DELETE FROM ventas_credito v USING clientes c WHERE v.cliente_id = c.id AND v.id = $1 AND c.usuario_id = $2',
+        [id, userId]
+      );
+    }
+    for (const id of eliminaciones.gastos || []) {
+      await client.query('DELETE FROM gastos WHERE id = $1 AND usuario_id = $2', [id, userId]);
+    }
+
+    // 1. Sincronizar clientes nuevos creados offline
     for (const c of clientes) {
       await client.query(
         `INSERT INTO clientes (usuario_id, nombre, telefono, notas, token_acceso)
@@ -63,7 +92,6 @@ export const pushOfflineBatch = async (req, res, next) => {
 
     // 2. Sincronizar ventas a crédito creadas offline
     for (const v of ventas) {
-      // Resolver cliente_id real mediante token_acceso si se creó offline
       let clienteIdReal = v.cliente_id;
       if (v.cliente_token) {
         const cRes = await client.query('SELECT id FROM clientes WHERE token_acceso = $1::uuid', [v.cliente_token]);
