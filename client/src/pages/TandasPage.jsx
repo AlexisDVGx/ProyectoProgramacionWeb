@@ -13,18 +13,25 @@ import {
   UserCheck,
   AlertTriangle,
   FileText,
+  Search,
+  Phone,
   X,
 } from 'lucide-react';
 import { db } from '../db/dexieDb.js';
 import { generarComprobanteTandaPDF } from '../services/pdfReceiptService.js';
-
 import {
-  asegurarClienteAdmin,
   crearTandaOnline,
+  eliminarTandaOfflineFirst,
   finalizarTandaOfflineFirst,
   registrarPagoTandaOfflineFirst,
   toggleEntregaTurno,
 } from '../services/tandasYGastosService.js';
+import {
+  LADAS_PAISES,
+  separarLadaYNumero,
+  formatearTelefonoVisible,
+} from '../utils/phoneUtils.js';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal.jsx';
 
 const calcularFechaEstimada = (fechaInicio, frecuencia, indiceTurno) => {
   if (!fechaInicio) return '';
@@ -35,8 +42,7 @@ const calcularFechaEstimada = (fechaInicio, frecuencia, indiceTurno) => {
 };
 
 export default function TandasPage({ user }) {
-  const usuarioActual =
-    user || JSON.parse(localStorage.getItem('user_data') || 'null');
+  const usuarioActual = user || JSON.parse(localStorage.getItem('user_data') || 'null');
 
   const tandas = useLiveQuery(() => db.tandas.toArray(), [], []);
   const participantes = useLiveQuery(() => db.tanda_participantes.toArray(), [], []);
@@ -47,13 +53,24 @@ export default function TandasPage({ user }) {
   const [rondaActivaPorTanda, setRondaActivaPorTanda] = useState({});
   const [alertaAviso, setAlertaAviso] = useState(null);
   const [tandaPorTerminar, setTandaPorTerminar] = useState(null);
+  const [tandaPorEliminar, setTandaPorEliminar] = useState(null);
+  const [eliminandoTanda, setEliminandoTanda] = useState(false);
 
   // Modal Nueva Tanda
   const [modalNueva, setModalNueva] = useState(false);
   const [guardando, setGuardando] = useState(false);
-  const [agregandoAdmin, setAgregandoAdmin] = useState(false);
   const [errorModal, setErrorModal] = useState('');
-  const [clienteSeleccionadoId, setClienteSeleccionadoId] = useState('');
+
+  // Campos para agregar participante independiente
+  const [nuevoPart, setNuevoPart] = useState({
+    nombre: '',
+    lada: '52',
+    telefono: '',
+    cliente_id: null,
+  });
+  const [mostrarBuscadorClientes, setMostrarBuscadorClientes] = useState(false);
+  const [busquedaCliente, setBusquedaCliente] = useState('');
+
   const [formTanda, setFormTanda] = useState({
     nombre: '',
     monto_aportacion: '',
@@ -62,13 +79,10 @@ export default function TandasPage({ user }) {
     turnos: [],
   });
 
-  const obtenerCliente = (clienteId) => clientes.find((c) => c.id === clienteId);
-
   const tandasActivas = tandas.filter((t) => t.estado !== 'FINALIZADA');
   const tandasTerminadas = tandas.filter((t) => t.estado === 'FINALIZADA');
   const tandasMostradas = vistaEstado === 'FINALIZADA' ? tandasTerminadas : tandasActivas;
 
-  // Verifica si todas las rondas están pagadas y todos los turnos entregados
   const puedeTerminarTanda = (tanda, listaParticipantes) => {
     if (tanda.estado === 'FINALIZADA' || listaParticipantes.length < 2) return false;
 
@@ -76,13 +90,9 @@ export default function TandasPage({ user }) {
     if (!todosEntregados) return false;
 
     for (let ronda = 1; ronda <= Number(tanda.total_rondas); ronda++) {
-      const pagadoresRonda = listaParticipantes.filter(
-        (p) => Number(p.numero_turno) !== ronda
-      );
+      const pagadoresRonda = listaParticipantes.filter((p) => Number(p.numero_turno) !== ronda);
       const todosPagaronRonda = pagadoresRonda.every((p) =>
-        pagos.some(
-          (pg) => pg.participante_id === p.id && Number(pg.numero_ronda) === ronda
-        )
+        pagos.some((pg) => pg.participante_id === p.id && Number(pg.numero_ronda) === ronda)
       );
       if (!todosPagaronRonda) return false;
     }
@@ -90,39 +100,60 @@ export default function TandasPage({ user }) {
     return true;
   };
 
+  const seleccionarClienteExistente = (cliente) => {
+    const { lada, numero } = separarLadaYNumero(cliente.telefono);
+    setNuevoPart({
+      nombre: cliente.nombre,
+      lada,
+      telefono: numero,
+      cliente_id: cliente.id || null,
+    });
+    setMostrarBuscadorClientes(false);
+    setBusquedaCliente('');
+  };
+
   const agregarParticipanteATurno = () => {
-    const idNum = Number(clienteSeleccionadoId);
-    if (!idNum) return;
-    const cliente = clientes.find((c) => c.id === idNum);
-    if (!cliente) return;
+    setErrorModal('');
+    if (nuevoPart.nombre.trim().length < 2) {
+      return setErrorModal('Ingresa el nombre del participante de la tanda.');
+    }
+
+    const numeroLimpio = nuevoPart.telefono.replace(/\D/g, '');
+    if (!/^\d{7,12}$/.test(numeroLimpio)) {
+      return setErrorModal('Ingresa un teléfono válido (7 a 10 dígitos) para el participante.');
+    }
+
+    const telefonoCompleto = `${nuevoPart.lada}${numeroLimpio}`;
 
     setFormTanda((prev) => ({
       ...prev,
-      turnos: [...prev.turnos, { cliente_id: cliente.id, nombre: cliente.nombre }],
+      turnos: [
+        ...prev.turnos,
+        {
+          nombre: nuevoPart.nombre.trim(),
+          telefono: telefonoCompleto,
+          cliente_id: nuevoPart.cliente_id || null,
+        },
+      ],
     }));
-    setClienteSeleccionadoId('');
+
+    setNuevoPart({ nombre: '', lada: '52', telefono: '', cliente_id: null });
   };
 
-  const handleIncluirAdmin = async () => {
+  const handleIncluirAdmin = () => {
+    if (!usuarioActual?.nombre) return;
     setErrorModal('');
-    setAgregandoAdmin(true);
-    try {
-      const clienteAdmin = await asegurarClienteAdmin(usuarioActual);
-      if (!clienteAdmin?.id) {
-        throw new Error('No se pudo vincular tu usuario como participante.');
-      }
-      setFormTanda((prev) => ({
-        ...prev,
-        turnos: [
-          ...prev.turnos,
-          { cliente_id: clienteAdmin.id, nombre: clienteAdmin.nombre },
-        ],
-      }));
-    } catch (err) {
-      setErrorModal(err.message);
-    } finally {
-      setAgregandoAdmin(false);
-    }
+    setFormTanda((prev) => ({
+      ...prev,
+      turnos: [
+        ...prev.turnos,
+        {
+          nombre: usuarioActual.nombre.trim(),
+          telefono: '520000000000',
+          cliente_id: null,
+        },
+      ],
+    }));
   };
 
   const quitarParticipanteDeTurno = (index) => {
@@ -139,7 +170,9 @@ export default function TandasPage({ user }) {
 
     try {
       const participantesConFechas = formTanda.turnos.map((t, index) => ({
-        cliente_id: t.cliente_id,
+        nombre: t.nombre,
+        telefono: t.telefono,
+        cliente_id: t.cliente_id || null,
         fecha_entrega_estimada: calcularFechaEstimada(
           formTanda.fecha_inicio,
           formTanda.frecuencia,
@@ -157,6 +190,7 @@ export default function TandasPage({ user }) {
 
       setModalNueva(false);
       setVistaEstado('ACTIVA');
+      setNuevoPart({ nombre: '', lada: '52', telefono: '', cliente_id: null });
       setFormTanda({
         nombre: '',
         monto_aportacion: '',
@@ -222,7 +256,25 @@ export default function TandasPage({ user }) {
     await finalizarTandaOfflineFirst(tanda);
   };
 
-  const clientesSincronizados = clientes.filter((c) => Boolean(c.id));
+  const confirmarEliminarTanda = async () => {
+    if (!tandaPorEliminar) return;
+    setEliminandoTanda(true);
+    try {
+      await eliminarTandaOfflineFirst(tandaPorEliminar);
+      setTandaPorEliminar(null);
+    } finally {
+      setEliminandoTanda(false);
+    }
+  };
+
+  const clientesFiltradosBusqueda = clientes.filter(
+    (c) =>
+      c.nombre.toLowerCase().includes(busquedaCliente.toLowerCase()) ||
+      c.telefono.includes(busquedaCliente)
+  );
+
+  const paisSeleccionado =
+    LADAS_PAISES.find((p) => p.code === nuevoPart.lada) || LADAS_PAISES[0];
 
   return (
     <div className="space-y-4">
@@ -230,12 +282,13 @@ export default function TandasPage({ user }) {
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-bold text-slate-800">Tandas y Ahorro</h2>
-          <p className="text-xs text-slate-500">Control de rondas, turnos y entregas</p>
+          <p className="text-xs text-slate-500">Integrantes exclusivos de tanda, rondas y entregas</p>
         </div>
 
         <button
           onClick={() => {
             setErrorModal('');
+            setMostrarBuscadorClientes(false);
             setModalNueva(true);
           }}
           className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold shadow-sm shrink-0"
@@ -281,7 +334,7 @@ export default function TandasPage({ user }) {
           <p className="text-xs text-slate-400">
             {vistaEstado === 'FINALIZADA'
               ? 'Cuando completes todas las rondas y entregas de una tanda podrás archivarla aquí.'
-              : 'Crea una tanda semanal o quincenal para llevar el control de pagos por ronda.'}
+              : 'Crea una tanda semanal o quincenal sin mezclar los participantes con tus clientes.'}
           </p>
         </div>
       ) : (
@@ -298,9 +351,8 @@ export default function TandasPage({ user }) {
             const participanteEnTurno = listaParticipantes.find(
               (p) => Number(p.numero_turno) === Number(rondaActual)
             );
-            const clienteEnTurno = participanteEnTurno
-              ? obtenerCliente(participanteEnTurno.cliente_id)
-              : null;
+            const nombreEnTurno =
+              participanteEnTurno?.nombre || participanteEnTurno?.cliente_nombre || 'Participante';
 
             const aportantesEsperados = Math.max(1, Number(tanda.total_rondas) - 1);
             const pozoEfectivo = Number(tanda.monto_aportacion) * aportantesEsperados;
@@ -321,7 +373,7 @@ export default function TandasPage({ user }) {
                 key={tanda.local_id}
                 className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-4"
               >
-                {/* Cabecera de la Tanda */}
+                {/* Cabecera de la Tanda con botón Eliminar */}
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -342,9 +394,19 @@ export default function TandasPage({ user }) {
                     </p>
                   </div>
 
-                  <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-slate-100 text-slate-700 shrink-0">
-                    {tanda.total_rondas} rondas
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-slate-100 text-slate-700">
+                      {tanda.total_rondas} rondas
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTandaPorEliminar(tanda)}
+                      title="Eliminar tanda"
+                      className="p-2 rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
+                    >
+                      <Trash2 size={17} />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Selector de Rondas */}
@@ -378,9 +440,7 @@ export default function TandasPage({ user }) {
                       <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase text-teal-800">
                         <Award size={13} /> Recibe Tanda (Turno #{participanteEnTurno.numero_turno})
                       </span>
-                      <p className="font-bold text-slate-800 text-sm">
-                        {clienteEnTurno ? clienteEnTurno.nombre : 'Participante'}
-                      </p>
+                      <p className="font-bold text-slate-800 text-sm">{nombreEnTurno}</p>
                       {participanteEnTurno.fecha_entrega_estimada && (
                         <p className="text-[11px] text-slate-500 flex items-center gap-1">
                           <Calendar size={11} /> Entrega:{' '}
@@ -429,7 +489,8 @@ export default function TandasPage({ user }) {
 
                   <div className="space-y-2">
                     {listaParticipantes.map((part) => {
-                      const cli = obtenerCliente(part.cliente_id);
+                      const nombrePart = part.nombre || part.cliente_nombre || 'Participante';
+                      const telPart = part.telefono || part.cliente_telefono || '';
                       const esSuTurno = Number(part.numero_turno) === Number(rondaActual);
                       const pagoRegistrado = pagos.find(
                         (pg) =>
@@ -451,10 +512,13 @@ export default function TandasPage({ user }) {
                               <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">
                                 #{part.numero_turno}
                               </span>
-                              <span className="text-xs font-bold text-slate-800">
-                                {cli ? cli.nombre : `Cliente #${part.cliente_id}`}
-                              </span>
+                              <span className="text-xs font-bold text-slate-800">{nombrePart}</span>
                             </div>
+                            {telPart && telPart !== '520000000000' && (
+                              <p className="text-[10px] text-slate-400 mt-0.5">
+                                {formatearTelefonoVisible(telPart)}
+                              </p>
+                            )}
                             {pagoRegistrado && (
                               <p className="text-[10px] font-mono text-slate-400 mt-0.5">
                                 Folio: {pagoRegistrado.folio}
@@ -475,7 +539,7 @@ export default function TandasPage({ user }) {
                                 type="button"
                                 onClick={() =>
                                   generarComprobanteTandaPDF({
-                                    cliente: cli,
+                                    cliente: { nombre: nombrePart, telefono: telPart },
                                     tanda,
                                     participante: part,
                                     pago: pagoRegistrado,
@@ -487,7 +551,7 @@ export default function TandasPage({ user }) {
                                 <FileText size={13} /> PDF
                               </button>
                             </div>
-                            ) : (
+                          ) : (
                             <button
                               onClick={() => handleCobrarRonda(tanda, part, rondaActual)}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold shadow-sm"
@@ -517,6 +581,17 @@ export default function TandasPage({ user }) {
           })}
         </div>
       )}
+
+      {/* Modal Confirmar Eliminación de Tanda */}
+      <ConfirmDeleteModal
+        abierto={Boolean(tandaPorEliminar)}
+        titulo="¿Eliminar esta tanda?"
+        mensaje="Se borrará la tanda completa junto con todos sus integrantes y pagos registrados."
+        detalle={tandaPorEliminar ? `Tanda: "${tandaPorEliminar.nombre}"` : ''}
+        cargando={eliminandoTanda}
+        onCancelar={() => setTandaPorEliminar(null)}
+        onConfirmar={confirmarEliminarTanda}
+      />
 
       {/* Recuadro centrado de confirmación para terminar tanda */}
       {tandaPorTerminar && (
@@ -668,47 +743,129 @@ export default function TandasPage({ user }) {
                 />
               </div>
 
-              {/* Asignación de Turnos */}
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              {/* Asignación de Turnos Independientes */}
+              <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="block text-xs font-semibold text-slate-600">
-                    Turnos ({formTanda.turnos.length})
+                    Integrantes de la tanda ({formTanda.turnos.length})
                   </label>
-                  {usuarioActual && (
+                  <div className="flex items-center gap-1.5">
+                    {clientes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMostrarBuscadorClientes((prev) => !prev)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-300"
+                      >
+                        <Search size={12} />
+                        Buscar en mis clientes
+                      </button>
+                    )}
+                    {usuarioActual && (
+                      <button
+                        type="button"
+                        onClick={handleIncluirAdmin}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 text-[11px] font-bold border border-teal-200"
+                      >
+                        <UserCheck size={12} /> + Incluirme
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Buscador desplegable opcional de clientes (solo copia nombre y teléfono) */}
+                {mostrarBuscadorClientes && (
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-300 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-600">
+                        Copiar datos desde Mis Clientes (no mezcla saldos)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMostrarBuscadorClientes(false)}
+                        className="text-slate-400 hover:text-slate-600"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={busquedaCliente}
+                      onChange={(e) => setBusquedaCliente(e.target.value)}
+                      placeholder="Escribe nombre o teléfono..."
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:border-teal-600"
+                    />
+                    <div className="max-h-28 overflow-y-auto space-y-1">
+                      {clientesFiltradosBusqueda.length === 0 ? (
+                        <p className="text-[11px] text-slate-400 text-center py-1">
+                          Sin coincidencias
+                        </p>
+                      ) : (
+                        clientesFiltradosBusqueda.map((cli) => (
+                          <button
+                            key={cli.local_id}
+                            type="button"
+                            onClick={() => seleccionarClienteExistente(cli)}
+                            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-white hover:bg-teal-50 border border-slate-200 text-xs flex items-center justify-between"
+                          >
+                            <span className="font-semibold text-slate-800">{cli.nombre}</span>
+                            <span className="text-[11px] text-slate-500">
+                              {formatearTelefonoVisible(cli.telefono)}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Formulario rápido de integrante exclusivo de tanda */}
+                <div className="space-y-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                  <input
+                    type="text"
+                    value={nuevoPart.nombre}
+                    onChange={(e) =>
+                      setNuevoPart({ ...nuevoPart, nombre: e.target.value, cliente_id: null })
+                    }
+                    placeholder="Nombre del participante"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:border-teal-600"
+                  />
+
+                  <div className="flex gap-1.5">
+                    <select
+                      value={nuevoPart.lada}
+                      onChange={(e) => setNuevoPart({ ...nuevoPart, lada: e.target.value })}
+                      className="w-28 px-2 py-2 rounded-xl border border-slate-300 text-[11px] font-semibold bg-white focus:outline-none focus:border-teal-600 shrink-0"
+                    >
+                      {LADAS_PAISES.map((pais) => (
+                        <option key={pais.code} value={pais.code}>
+                          {pais.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      maxLength={paisSeleccionado.maxDigits}
+                      value={nuevoPart.telefono}
+                      onChange={(e) =>
+                        setNuevoPart({
+                          ...nuevoPart,
+                          telefono: e.target.value.replace(/\D/g, ''),
+                        })
+                      }
+                      placeholder="Teléfono (10 dígitos)"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:border-teal-600"
+                    />
                     <button
                       type="button"
-                      onClick={handleIncluirAdmin}
-                      disabled={agregandoAdmin}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 text-[11px] font-bold border border-teal-200"
+                      onClick={agregarParticipanteATurno}
+                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold shrink-0"
                     >
-                      <UserCheck size={13} />
-                      {agregandoAdmin ? 'Agregando...' : '+ Incluirme a mí'}
+                      + Turno
                     </button>
-                  )}
+                  </div>
                 </div>
 
-                <div className="flex gap-2">
-                  <select
-                    value={clienteSeleccionadoId}
-                    onChange={(e) => setClienteSeleccionadoId(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:outline-none focus:border-teal-600"
-                  >
-                    <option value="">-- Elegir cliente --</option>
-                    {clientesSincronizados.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.nombre}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={agregarParticipanteATurno}
-                    className="px-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-semibold"
-                  >
-                    + Turno
-                  </button>
-                </div>
-
+                {/* Lista de turnos agregados */}
                 {formTanda.turnos.length > 0 && (
                   <div className="max-h-36 overflow-y-auto space-y-1.5 bg-slate-50 p-2 rounded-xl border border-slate-200">
                     {formTanda.turnos.map((turno, idx) => (
@@ -716,13 +873,19 @@ export default function TandasPage({ user }) {
                         key={idx}
                         className="flex items-center justify-between text-xs bg-white px-2.5 py-1.5 rounded-lg border border-slate-200"
                       >
-                        <span>
-                          <strong className="text-teal-700">Turno #{idx + 1}:</strong> {turno.nombre}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="font-bold text-teal-700">Turno #{idx + 1}:</span>{' '}
+                          <span className="font-semibold text-slate-800">{turno.nombre}</span>
+                          {turno.telefono !== '520000000000' && (
+                            <span className="text-[10px] text-slate-400 ml-1.5 inline-flex items-center gap-0.5">
+                              <Phone size={9} /> {formatearTelefonoVisible(turno.telefono)}
+                            </span>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={() => quitarParticipanteDeTurno(idx)}
-                          className="text-slate-400 hover:text-red-600"
+                          className="text-slate-400 hover:text-red-600 ml-2"
                         >
                           <Trash2 size={14} />
                         </button>

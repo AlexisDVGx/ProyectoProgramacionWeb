@@ -10,6 +10,7 @@ import {
   Check,
   Clock,
   CloudCheck,
+  AlertTriangle,
   X,
 } from 'lucide-react';
 import { db } from '../db/dexieDb.js';
@@ -23,6 +24,7 @@ import {
   separarLadaYNumero,
   formatearTelefonoVisible,
 } from '../utils/phoneUtils.js';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal.jsx';
 
 export default function ClientesPage() {
   const clientes = useLiveQuery(() => db.clientes.orderBy('nombre').toArray(), [], []);
@@ -34,6 +36,9 @@ export default function ClientesPage() {
   const [form, setForm] = useState({ nombre: '', lada: '52', telefono: '', notas: '' });
   const [error, setError] = useState('');
   const [copiadoToken, setCopiadoToken] = useState(null);
+
+  const [clientePorEliminar, setClientePorEliminar] = useState(null);
+  const [avisoDeuda, setAvisoDeuda] = useState(null);
 
   const calcularDeudaCliente = (cliente) => {
     return ventas
@@ -107,17 +112,22 @@ export default function ClientesPage() {
     }
   };
 
-  const handleEliminar = async (cliente) => {
+  const solicitarEliminar = (cliente) => {
     const deuda = calcularDeudaCliente(cliente);
     if (deuda > 0) {
-      alert(
-        `No puedes eliminar a ${cliente.nombre} porque tiene un saldo pendiente de $${deuda.toFixed(2)}.`
-      );
+      setAvisoDeuda({
+        nombre: cliente.nombre,
+        deuda: deuda.toFixed(2),
+      });
       return;
     }
-    if (confirm(`¿Eliminar a ${cliente.nombre} de tu directorio?`)) {
-      await eliminarClienteOfflineFirst(cliente);
-    }
+    setClientePorEliminar(cliente);
+  };
+
+  const confirmarEliminarCliente = async () => {
+    if (!clientePorEliminar) return;
+    await eliminarClienteOfflineFirst(clientePorEliminar);
+    setClientePorEliminar(null);
   };
 
   const copiarEnlacePublico = (token) => {
@@ -131,7 +141,6 @@ export default function ClientesPage() {
 
   return (
     <div className="space-y-4">
-      {/* Encabezado y Botón Nuevo */}
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-bold text-slate-800">Mis Clientes</h2>
@@ -146,7 +155,6 @@ export default function ClientesPage() {
         </button>
       </div>
 
-      {/* Buscador en tiempo real */}
       <div className="relative">
         <Search size={18} className="absolute left-3.5 top-3 text-slate-400" />
         <input
@@ -158,7 +166,6 @@ export default function ClientesPage() {
         />
       </div>
 
-      {/* Listado de Clientes */}
       {clientesFiltrados.length === 0 ? (
         <div className="bg-white rounded-2xl p-8 text-center border border-slate-200">
           <p className="text-slate-500 text-sm">No hay clientes que coincidan con tu búsqueda.</p>
@@ -213,7 +220,6 @@ export default function ClientesPage() {
                   </div>
                 </div>
 
-                {/* Acciones rápidas */}
                 <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                   <button
                     onClick={() => copiarEnlacePublico(cliente.token_acceso)}
@@ -239,7 +245,7 @@ export default function ClientesPage() {
                       <Edit2 size={16} />
                     </button>
                     <button
-                      onClick={() => handleEliminar(cliente)}
+                      onClick={() => solicitarEliminar(cliente)}
                       className="p-2 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
                       title="Eliminar"
                     >
@@ -250,6 +256,47 @@ export default function ClientesPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal Confirmar Eliminación de Cliente */}
+      <ConfirmDeleteModal
+        abierto={Boolean(clientePorEliminar)}
+        titulo="¿Eliminar cliente?"
+        mensaje="Se quitará este cliente de tu directorio comercial."
+        detalle={clientePorEliminar ? `Cliente: ${clientePorEliminar.nombre}` : ''}
+        onCancelar={() => setClientePorEliminar(null)}
+        onConfirmar={confirmarEliminarCliente}
+      />
+
+      {/* Aviso si el cliente tiene deuda pendiente */}
+      {avisoDeuda && (
+        <div
+          onClick={() => setAvisoDeuda(null)}
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-2xl p-6 shadow-xl border border-slate-200 text-center space-y-4"
+          >
+            <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto">
+              <AlertTriangle size={26} />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-slate-800">Cliente con adeudo activo</h3>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                No puedes eliminar a <strong>{avisoDeuda.nombre}</strong> porque aún tiene un saldo
+                pendiente de <strong>${avisoDeuda.deuda}</strong>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAvisoDeuda(null)}
+              className="w-full py-2.5 rounded-xl bg-teal-700 text-white text-xs font-bold"
+            >
+              Entendido
+            </button>
+          </div>
         </div>
       )}
 

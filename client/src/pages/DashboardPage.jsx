@@ -1,60 +1,75 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  TrendingUp,
-  TrendingDown,
+  Bell,
+  BellRing,
   Clock,
   RefreshCw,
-  ArrowUpRight,
-  ArrowDownRight,
-  Award,
   ChevronRight,
-  ArrowLeft,
-  Search,
-  ShoppingBag,
-  Home,
-  Tag,
+  HandCoins,
+  Repeat,
+  Award,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { db } from '../db/dexieDb.js';
 import { normalizarTexto } from '../services/tandasYGastosService.js';
+import {
+  activarNotificacionRecordatorio,
+  obtenerClavesActivadasLocal,
+  sincronizarClavesActivadasServidor,
+} from '../services/pushNotificationService.js';
 
-const ETIQUETA_GASTO = {
-  SURTIDO: 'Surtido de mercancía',
-  HOGAR: 'Gasto del hogar',
-  OTROS: 'Otros gastos',
+const DIAS_SEMANA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+const parseFechaLocal = (fechaStr) => {
+  if (!fechaStr) return null;
+  const limpia = String(fechaStr).slice(0, 10);
+  const [y, m, d] = limpia.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  return new Date(y, m - 1, d, 12, 0, 0);
 };
 
-const formatearFechaCorta = (fechaStr) => {
-  if (!fechaStr) return '';
-  const fecha = new Date(fechaStr);
-  if (Number.isNaN(fecha.getTime())) return String(fechaStr).slice(0, 10);
-  return fecha.toLocaleDateString('es-MX', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+const aISODate = (fecha) => {
+  const y = fecha.getFullYear();
+  const m = String(fecha.getMonth() + 1).padStart(2, '0');
+  const d = String(fecha.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 };
 
-const formatearFechaHora = (fechaStr) => {
-  if (!fechaStr) return '';
-  const fecha = new Date(fechaStr);
-  if (Number.isNaN(fecha.getTime())) return String(fechaStr).slice(0, 10);
-  return fecha.toLocaleString('es-MX', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+const calcularDiasRestantes = (fechaObjetivo) => {
+  if (!fechaObjetivo) return 999;
+  const hoy = new Date();
+  const hoyCero = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate(), 12, 0, 0);
+  const diffMs = fechaObjetivo.getTime() - hoyCero.getTime();
+  return Math.round(diffMs / (1000 * 60 * 60 * 24));
 };
 
-export default function DashboardPage({ user, isOnline, syncing, onSync }) {
+const formatearDiaFrase = (fechaObjetivo, diasRestantes) => {
+  if (!fechaObjetivo) return 'pronto';
+  if (diasRestantes === 0) return 'hoy';
+  if (diasRestantes === 1) return 'mañana';
+  const diaSemana = DIAS_SEMANA[fechaObjetivo.getDay()];
+  const diaNum = fechaObjetivo.getDate();
+  const mes = MESES_CORTOS[fechaObjetivo.getMonth()];
+  if (diasRestantes < 0) {
+    return `el ${diaSemana} ${diaNum} ${mes}`;
+  }
+  return `este ${diaSemana} ${diaNum} ${mes}`;
+};
+
+export default function DashboardPage({ user, isOnline, syncing, onSync, onNavigate }) {
   const usuarioActual = user || JSON.parse(localStorage.getItem('user_data') || 'null');
+  const nombreAdminNorm = normalizarTexto(usuarioActual?.nombre || '');
 
-  // 'inicio' | 'resumen' | 'movimientos'
-  const [vista, setVista] = useState('inicio');
-  const [filtroMov, setFiltroMov] = useState('TODOS');
-  const [busquedaMov, setBusquedaMov] = useState('');
+  const [clavesActivadas, setClavesActivadas] = useState(() => obtenerClavesActivadasLocal());
+  const [activandoClave, setActivandoClave] = useState(null);
+  const [mensajePush, setMensajePush] = useState(null);
+
+  useEffect(() => {
+    sincronizarClavesActivadasServidor().then(setClavesActivadas);
+  }, []);
 
   const clientes = useLiveQuery(() => db.clientes.toArray(), [], []);
   const ventas = useLiveQuery(() => db.ventas_credito.toArray(), [], []);
@@ -64,7 +79,6 @@ export default function DashboardPage({ user, isOnline, syncing, onSync }) {
   const tandaPagos = useLiveQuery(() => db.tanda_pagos.toArray(), [], []);
   const gastos = useLiveQuery(() => db.gastos.toArray(), [], []);
 
-  // Contar registros pendientes de sincronizar en IndexedDB
   const pendientesSync =
     clientes.filter((c) => c.sync_status === 'pending').length +
     ventas.filter((v) => v.sync_status === 'pending').length +
@@ -73,414 +87,214 @@ export default function DashboardPage({ user, isOnline, syncing, onSync }) {
     gastos.filter((g) => g.sync_status === 'pending').length +
     tandas.filter((t) => t.sync_status === 'pending' && t.estado === 'FINALIZADA').length;
 
-  // Cálculos financieros
-  const totalPorCobrar = ventas
-    .filter((v) => v.estado === 'PENDIENTE')
-    .reduce((acc, v) => acc + Number(v.saldo_pendiente), 0);
+  const irAApartado = (tab, payload = {}) => {
+    if (typeof onNavigate === 'function') {
+      onNavigate(tab, payload);
+    }
+    window.dispatchEvent(new CustomEvent('app:navigate', { detail: { tab, payload } }));
+  };
 
-  const totalCobradoAbonos = abonos.reduce((acc, a) => acc + Number(a.monto), 0);
+  // ============================================================================
+  // CONSTRUCCIÓN DE AVISOS IMPORTANTES
+  // ============================================================================
+  const avisos = [];
 
-  // Cálculo exclusivo de tandas recibidas por la persona administradora
-  const tandasActivas = tandas.filter((t) => t.estado !== 'FINALIZADA');
-  const nombreAdminNorm = normalizarTexto(usuarioActual?.nombre || '');
-  const misClientesIds = clientes
-    .filter((c) => c.id && nombreAdminNorm && normalizarTexto(c.nombre) === nombreAdminNorm)
-    .map((c) => c.id);
-
-  const misTurnosEntregados = tandaParticipantes.filter(
-    (tp) => misClientesIds.includes(tp.cliente_id) && Boolean(tp.entregado)
-  );
-
-  const totalRecibidoAdminTandas = misTurnosEntregados.reduce((acc, tp) => {
-    const tanda = tandas.find((t) => t.id === tp.tanda_id);
-    if (!tanda) return acc;
-    const rondasPagadoras = Math.max(1, Number(tanda.total_rondas) - 1);
-    return acc + rondasPagadoras * Number(tanda.monto_aportacion);
-  }, 0);
-
-  const gastosSurtido = gastos
-    .filter((g) => g.categoria === 'SURTIDO')
-    .reduce((acc, g) => acc + Number(g.monto), 0);
-
-  const gastosHogar = gastos
-    .filter((g) => g.categoria === 'HOGAR')
-    .reduce((acc, g) => acc + Number(g.monto), 0);
-
-  const gastosOtros = gastos
-    .filter((g) => g.categoria === 'OTROS')
-    .reduce((acc, g) => acc + Number(g.monto), 0);
-
-  const totalGastos = gastosSurtido + gastosHogar + gastosOtros;
-  const dineroLibreCaja = totalCobradoAbonos - totalGastos;
-
-  const pctSurtido = totalGastos > 0 ? Math.round((gastosSurtido / totalGastos) * 100) : 0;
-  const pctHogar = totalGastos > 0 ? Math.round((gastosHogar / totalGastos) * 100) : 0;
-  const pctOtros = totalGastos > 0 ? Math.round((gastosOtros / totalGastos) * 100) : 0;
-
-  // Resolver nombres reales para cada movimiento
-  const todosLosMovimientos = [
-    ...abonos.map((a) => {
-      const venta = ventas.find(
+  // 1. Avisos de clientes con saldo pendiente ("Cliente X te debe $XXX")
+  const clientesConDeuda = clientes
+    .map((cliente) => {
+      const ventasPendientes = ventas.filter(
         (v) =>
-          (a.venta_id && v.id === a.venta_id) ||
-          (a.venta_sync_uuid && v.sync_uuid === a.venta_sync_uuid)
+          v.estado === 'PENDIENTE' &&
+          ((cliente.id && v.cliente_id === cliente.id) || v.cliente_token === cliente.token_acceso)
       );
-      const cliente = venta
-        ? clientes.find(
-            (c) =>
-              (venta.cliente_id && c.id === venta.cliente_id) ||
-              c.token_acceso === venta.cliente_token
-          )
-        : null;
+      if (ventasPendientes.length === 0) return null;
+
+      const deudaTotal = ventasPendientes.reduce((acc, v) => acc + Number(v.saldo_pendiente), 0);
+      const fechasOrdenadas = ventasPendientes
+        .map((v) => parseFechaLocal(v.fecha_venta))
+        .filter(Boolean)
+        .sort((a, b) => a.getTime() - b.getTime());
+
+      const fechaMasAntigua = fechasOrdenadas[0] || new Date();
+      const conceptos = ventasPendientes.map((v) => v.concepto).join(', ');
 
       return {
-        id: `abn-${a.local_id}`,
-        tipo: 'INGRESO',
-        origen: 'Abono de venta',
-        titulo: cliente ? `Abono de ${cliente.nombre}` : 'Abono de cliente',
-        subtitulo: `${venta?.concepto || 'Compra a crédito'} · Folio ${a.folio}`,
-        nota: a.notas || '',
-        folio: a.folio,
-        fecha: a.fecha_abono,
-        monto: Number(a.monto),
+        id: `deuda-cliente-${cliente.local_id}`,
+        tipo: 'COBRO_CLIENTE',
+        tabDestino: 'cobros',
+        payloadDestino: { clienteId: cliente.id, clienteToken: cliente.token_acceso },
+        titulo: `Cliente ${cliente.nombre} te debe $${deudaTotal.toFixed(2)}`,
+        subtitulo: conceptos,
+        fechaOrden: fechaMasAntigua.getTime(),
+        fechaTexto: `Cuenta del ${fechaMasAntigua.getDate()} ${MESES_CORTOS[fechaMasAntigua.getMonth()]}`,
+        monto: deudaTotal,
+        esUrgente: true,
+        permiteNotificacion: false,
       };
-    }),
-    ...tandaPagos.map((p) => {
-      const part = tandaParticipantes.find((tp) => tp.id === p.participante_id);
-      const cliente = part ? clientes.find((c) => c.id === part.cliente_id) : null;
-      const tanda = part ? tandas.find((t) => t.id === part.tanda_id) : null;
+    })
+    .filter(Boolean);
 
-      return {
-        id: `tnd-${p.local_id}`,
-        tipo: 'INGRESO',
-        origen: 'Aportación de tanda',
-        titulo: cliente ? `Tanda: ${cliente.nombre}` : 'Pago de tanda',
-        subtitulo: `${tanda?.nombre || 'Tanda'} · Ronda ${p.numero_ronda} (${p.folio})`,
-        nota: '',
-        folio: p.folio,
-        fecha: p.fecha_pago,
-        monto: Number(p.monto_pagado),
-      };
-    }),
-    ...gastos.map((g) => ({
-      id: `gst-${g.local_id}`,
-      tipo: 'EGRESO',
-      origen: ETIQUETA_GASTO[g.categoria] || 'Gasto',
-      titulo: `Gasto: ${g.descripcion}`,
-      subtitulo: `${ETIQUETA_GASTO[g.categoria] || g.categoria} · ${formatearFechaCorta(g.fecha_gasto)}`,
-      nota: '',
-      folio: '',
-      fecha: g.creado_en || g.fecha_gasto,
-      monto: Number(g.monto),
-    })),
-  ].sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
+  avisos.push(...clientesConDeuda);
 
-  const movimientosRecientes = todosLosMovimientos.slice(0, 5);
-  const lastSync = localStorage.getItem('last_sync');
+  // 2. Avisos de tandas activas (próximos pagos de integrantes y entregas)
+  const tandasActivas = tandas.filter((t) => t.estado !== 'FINALIZADA');
 
-  // ============================================================================
-  // SUBVISTA 1: RESUMEN DETALLADO DE CUENTAS Y GASTOS (Explicación coloquial)
-  // ============================================================================
-  if (vista === 'resumen') {
-    const gastosOrdenados = [...gastos].sort((a, b) =>
-      String(b.fecha_gasto).localeCompare(String(a.fecha_gasto))
-    );
-    const gastoMayor =
-      gastosOrdenados.length > 0
-        ? [...gastosOrdenados].sort((a, b) => Number(b.monto) - Number(a.monto))[0]
-        : null;
+  for (const tanda of tandasActivas) {
+    const listaParticipantes = tandaParticipantes
+      .filter((p) => p.tanda_id === tanda.id)
+      .sort((a, b) => Number(a.numero_turno) - Number(b.numero_turno));
 
-    return (
-      <div className="space-y-4">
-        <button
-          type="button"
-          onClick={() => setVista('inicio')}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold shadow-2xs hover:bg-slate-100"
-        >
-          <ArrowLeft size={15} /> Volver al inicio
-        </button>
+    if (listaParticipantes.length === 0) continue;
 
-        <div>
-          <h2 className="text-lg font-bold text-slate-800">Resumen Claro de tus Cuentas</h2>
-          <p className="text-xs text-slate-500">Explicación paso a paso de entradas, salidas y gastos</p>
-        </div>
+    const diasPorRonda = tanda.frecuencia === 'SEMANAL' ? 7 : 15;
+    const fechaInicio = parseFechaLocal(tanda.fecha_inicio) || new Date();
 
-        {/* Diagnóstico en lenguaje sencillo */}
-        <div className="bg-teal-50 border border-teal-200 rounded-2xl p-4 space-y-2 text-xs text-slate-700 leading-relaxed">
-          <p className="font-bold text-teal-900 text-sm">¿Cómo van tus números hoy?</p>
-          <p>
-            • Has cobrado <strong>${totalCobradoAbonos.toFixed(2)}</strong> en abonos de tus
-            clientes y has gastado <strong>${totalGastos.toFixed(2)}</strong> en total.
-          </p>
-          <p>
-            •{' '}
-            {dineroLibreCaja >= 0 ? (
-              <>
-                Te quedan <strong className="text-emerald-700">${dineroLibreCaja.toFixed(2)}</strong>{' '}
-                libres en caja (vas ganando).
-              </>
-            ) : (
-              <>
-                Has gastado{' '}
-                <strong className="text-rose-700">
-                  ${Math.abs(dineroLibreCaja).toFixed(2)}
-                </strong>{' '}
-                más de lo que has cobrado en abonos.
-              </>
-            )}
-          </p>
-          {totalPorCobrar > 0 && (
-            <p>
-              • Además, todavía tienes{' '}
-              <strong className="text-amber-700">${totalPorCobrar.toFixed(2)}</strong> pendientes por
-              cobrarle a tus clientes en la calle.
-            </p>
-          )}
-          {gastoMayor && (
-            <p>
-              • Tu gasto más fuerte hasta ahora fue <strong>"{gastoMayor.descripcion}"</strong> por{' '}
-              <strong>${Number(gastoMayor.monto).toFixed(2)}</strong> (
-              {ETIQUETA_GASTO[gastoMayor.categoria] || gastoMayor.categoria}).
-            </p>
-          )}
-        </div>
-
-        {/* Distribución de Gastos (Negocio vs Hogar) */}
-        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-800">¿En qué se fue el dinero?</h3>
-            <span className="text-xs text-slate-400">Negocio vs. Hogar</span>
-          </div>
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="font-semibold text-slate-700">Surtido de Mercancía</span>
-                <span className="font-bold text-indigo-700">
-                  ${gastosSurtido.toFixed(2)} ({pctSurtido}%)
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                <div className="h-full bg-indigo-600" style={{ width: `${pctSurtido}%` }} />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="font-semibold text-slate-700">Gastos del Hogar</span>
-                <span className="font-bold text-amber-700">
-                  ${gastosHogar.toFixed(2)} ({pctHogar}%)
-                </span>
-              </div>
-              <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                <div className="h-full bg-amber-500" style={{ width: `${pctHogar}%` }} />
-              </div>
-            </div>
-
-            {gastosOtros > 0 && (
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Otros Gastos</span>
-                  <span className="font-bold text-slate-700">
-                    ${gastosOtros.toFixed(2)} ({pctOtros}%)
-                  </span>
-                </div>
-                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-slate-500" style={{ width: `${pctOtros}%` }} />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Lista detallada de cada gasto */}
-        <div className="space-y-2.5">
-          <h3 className="text-sm font-bold text-slate-800 px-1">
-            Detalle de cada gasto ({gastosOrdenados.length})
-          </h3>
-
-          {gastosOrdenados.length === 0 ? (
-            <div className="bg-white rounded-2xl p-6 text-center border border-slate-200 text-xs text-slate-500">
-              No tienes gastos registrados todavía.
-            </div>
-          ) : (
-            gastosOrdenados.map((g) => {
-              const Icon =
-                g.categoria === 'SURTIDO'
-                  ? ShoppingBag
-                  : g.categoria === 'HOGAR'
-                    ? Home
-                    : Tag;
-              const badgeStyle =
-                g.categoria === 'SURTIDO'
-                  ? 'bg-indigo-100 text-indigo-700'
-                  : g.categoria === 'HOGAR'
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-slate-200 text-slate-700';
-
-              return (
-                <div
-                  key={g.local_id}
-                  className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <div className={`p-2 rounded-xl shrink-0 ${badgeStyle}`}>
-                      <Icon size={16} />
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-slate-800">{g.descripcion}</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {ETIQUETA_GASTO[g.categoria] || g.categoria} ·{' '}
-                        {formatearFechaCorta(g.fecha_gasto)}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-bold text-rose-600 text-sm shrink-0">
-                    -${Number(g.monto).toFixed(2)}
-                  </span>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // ============================================================================
-  // SUBVISTA 2: HISTORIAL DETALLADO DE TODOS LOS MOVIMIENTOS
-  // ============================================================================
-  if (vista === 'movimientos') {
-    const movimientosFiltrados = todosLosMovimientos.filter((mov) => {
-      if (filtroMov !== 'TODOS' && mov.tipo !== filtroMov) return false;
-      if (!busquedaMov.trim()) return true;
-      const q = busquedaMov.toLowerCase();
-      return (
-        mov.titulo.toLowerCase().includes(q) ||
-        mov.subtitulo.toLowerCase().includes(q) ||
-        mov.nota.toLowerCase().includes(q)
+    // Determinar la ronda actual pendiente
+    let rondaVigente = 1;
+    for (let r = 1; r <= Number(tanda.total_rondas); r++) {
+      const beneficiarioR = listaParticipantes.find((p) => Number(p.numero_turno) === r);
+      const pagadoresR = listaParticipantes.filter((p) => Number(p.numero_turno) !== r);
+      const todosPagaron = pagadoresR.every((p) =>
+        tandaPagos.some((pg) => pg.participante_id === p.id && Number(pg.numero_ronda) === r)
       );
+
+      if (!todosPagaron || !beneficiarioR?.entregado) {
+        rondaVigente = r;
+        break;
+      }
+      rondaVigente = r;
+    }
+
+    const fechaCorteRonda = new Date(fechaInicio.getTime());
+    fechaCorteRonda.setDate(fechaCorteRonda.getDate() + diasPorRonda * (rondaVigente - 1));
+    const diasRestantes = calcularDiasRestantes(fechaCorteRonda);
+    const fraseDia = formatearDiaFrase(fechaCorteRonda, diasRestantes);
+    const fechaEventoISO = aISODate(fechaCorteRonda);
+    const montoAportacion = Number(tanda.monto_aportacion);
+
+    // 2A. Aviso de entrega / turno de la tanda
+    const beneficiario = listaParticipantes.find((p) => Number(p.numero_turno) === rondaVigente);
+    if (beneficiario && !beneficiario.entregado) {
+      const nombreBeneficiario = beneficiario.nombre || beneficiario.cliente_nombre || 'Participante';
+      const esAdmin = nombreAdminNorm && normalizarTexto(nombreBeneficiario) === nombreAdminNorm;
+      const pozo = montoAportacion * Math.max(1, Number(tanda.total_rondas) - 1);
+      const claveEntrega = `tanda-${tanda.id}-ronda-${rondaVigente}-entrega`;
+
+      const tituloEntrega = esAdmin
+        ? `Se acerca tu próximo pago/entrega de la tanda "${tanda.nombre}" ($${pozo.toFixed(2)})`
+        : `Toca entregar tanda "${tanda.nombre}" a ${nombreBeneficiario} ($${pozo.toFixed(2)})`;
+
+      avisos.push({
+        id: claveEntrega,
+        claveUnica: claveEntrega,
+        tandaId: tanda.id,
+        tipo: 'ENTREGA_TANDA',
+        tabDestino: 'tandas',
+        payloadDestino: { tandaId: tanda.id, ronda: rondaVigente },
+        titulo: tituloEntrega,
+        subtitulo: `Ronda ${rondaVigente} de ${tanda.total_rondas} · Fecha: ${fraseDia}`,
+        fechaOrden: fechaCorteRonda.getTime(),
+        fechaEventoISO,
+        diasRestantes,
+        monto: pozo,
+        esUrgente: diasRestantes <= 2,
+        permiteNotificacion: diasRestantes >= 0 && diasRestantes <= 2,
+        pushTitulo: `Tanda ${tanda.nombre} (Ronda ${rondaVigente})`,
+        pushCuerpo: tituloEntrega,
+      });
+    }
+
+    // 2B. Avisos de integrantes que deben pagar en la ronda vigente
+    const pagadoresPendientes = listaParticipantes.filter((p) => {
+      if (Number(p.numero_turno) === rondaVigente) return false;
+      const yaPago = tandaPagos.some(
+        (pg) => pg.participante_id === p.id && Number(pg.numero_ronda) === rondaVigente
+      );
+      return !yaPago;
     });
 
-    return (
-      <div className="space-y-4">
-        <button
-          type="button"
-          onClick={() => setVista('inicio')}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold shadow-2xs hover:bg-slate-100"
-        >
-          <ArrowLeft size={15} /> Volver al inicio
-        </button>
+    for (const part of pagadoresPendientes) {
+      const nombrePart = part.nombre || part.cliente_nombre || 'Integrante';
+      const clavePago = `tanda-${tanda.id}-ronda-${rondaVigente}-part-${part.id}`;
 
-        <div>
-          <h2 className="text-lg font-bold text-slate-800">Historial de Movimientos</h2>
-          <p className="text-xs text-slate-500">
-            Detalle completo de abonos recibidos, tandas y gastos
-          </p>
-        </div>
+      const tituloPago =
+        diasRestantes < 0
+          ? `${nombrePart} tiene pago atrasado (${fraseDia}) en "${tanda.nombre}" ($${montoAportacion.toFixed(2)})`
+          : `${nombrePart} le toca pagar ${fraseDia} en "${tanda.nombre}" ($${montoAportacion.toFixed(2)})`;
 
-        {/* Buscador */}
-        <div className="relative">
-          <Search size={17} className="absolute left-3.5 top-3 text-slate-400" />
-          <input
-            type="text"
-            value={busquedaMov}
-            onChange={(e) => setBusquedaMov(e.target.value)}
-            placeholder="Buscar por cliente, producto, tanda o folio..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-300 text-sm focus:outline-none focus:border-teal-600"
-          />
-        </div>
-
-        {/* Filtros de tipo */}
-        <div className="flex rounded-xl bg-slate-200/80 p-1">
-          {[
-            { id: 'TODOS', label: 'Todos' },
-            { id: 'INGRESO', label: 'Entradas (+)' },
-            { id: 'EGRESO', label: 'Salidas (-)' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFiltroMov(tab.id)}
-              className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition ${
-                filtroMov === tab.id ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Lista detallada */}
-        {movimientosFiltrados.length === 0 ? (
-          <div className="bg-white rounded-2xl p-8 text-center border border-slate-200">
-            <p className="text-slate-500 text-sm">No hay movimientos que coincidan.</p>
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            {movimientosFiltrados.map((mov) => (
-              <div
-                key={mov.id}
-                className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs flex items-start justify-between gap-3"
-              >
-                <div className="flex items-start gap-2.5">
-                  <div
-                    className={`p-2 rounded-xl mt-0.5 shrink-0 ${
-                      mov.tipo === 'INGRESO'
-                        ? 'bg-emerald-50 text-emerald-600'
-                        : 'bg-rose-50 text-rose-600'
-                    }`}
-                  >
-                    {mov.tipo === 'INGRESO' ? (
-                      <ArrowUpRight size={17} />
-                    ) : (
-                      <ArrowDownRight size={17} />
-                    )}
-                  </div>
-                  <div className="space-y-0.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                      {mov.origen}
-                    </span>
-                    <h3 className="text-xs font-bold text-slate-800">{mov.titulo}</h3>
-                    <p className="text-[11px] text-slate-600">{mov.subtitulo}</p>
-                    {mov.nota && (
-                      <p className="text-[11px] text-slate-500 italic">Nota: "{mov.nota}"</p>
-                    )}
-                    <p className="text-[10px] text-slate-400 pt-0.5">
-                      {formatearFechaHora(mov.fecha)}
-                    </p>
-                  </div>
-                </div>
-
-                <span
-                  className={`font-bold text-sm shrink-0 ${
-                    mov.tipo === 'INGRESO' ? 'text-emerald-600' : 'text-rose-600'
-                  }`}
-                >
-                  {mov.tipo === 'INGRESO' ? '+' : '-'}${mov.monto.toFixed(2)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
+      avisos.push({
+        id: clavePago,
+        claveUnica: clavePago,
+        tandaId: tanda.id,
+        tipo: 'COBRO_TANDA',
+        tabDestino: 'tandas',
+        payloadDestino: { tandaId: tanda.id, ronda: rondaVigente },
+        titulo: tituloPago,
+        subtitulo: `Ronda ${rondaVigente} · Aportación $${montoAportacion.toFixed(2)}`,
+        fechaOrden: fechaCorteRonda.getTime(),
+        fechaEventoISO,
+        diasRestantes,
+        monto: montoAportacion,
+        esUrgente: diasRestantes <= 2,
+        permiteNotificacion: diasRestantes >= 0 && diasRestantes <= 2,
+        pushTitulo: `Cobro de tanda: ${tanda.nombre}`,
+        pushCuerpo: tituloPago,
+      });
+    }
   }
 
-  // ============================================================================
-  // VISTA PRINCIPAL DE INICIO
-  // ============================================================================
+  // Ordenar por fecha más próxima/antigua primero y, en empate, por monto mayor
+  const avisosOrdenados = [...avisos].sort((a, b) => {
+    if (a.fechaOrden !== b.fechaOrden) {
+      return a.fechaOrden - b.fechaOrden;
+    }
+    return b.monto - a.monto;
+  });
+
+  const handleActivarNotificacion = async (e, aviso) => {
+    e.stopPropagation();
+    setMensajePush(null);
+    setActivandoClave(aviso.claveUnica);
+
+    try {
+      await activarNotificacionRecordatorio({
+        tanda_id: aviso.tandaId,
+        clave_unica: aviso.claveUnica,
+        titulo: aviso.pushTitulo,
+        cuerpo: aviso.pushCuerpo,
+        url_destino: '/tandas',
+        fecha_evento: aviso.fechaEventoISO,
+      });
+
+      setClavesActivadas((prev) =>
+        prev.includes(aviso.claveUnica) ? prev : [...prev, aviso.claveUnica]
+      );
+      setMensajePush({
+        tipo: 'ok',
+        texto: 'Notificación activada: recibirás 1 aviso diario (2 días antes, 1 día antes y el día del pago).',
+      });
+    } catch (err) {
+      setMensajePush({
+        tipo: 'error',
+        texto: err.message,
+      });
+    } finally {
+      setActivandoClave(null);
+    }
+  };
+
+  const lastSync = localStorage.getItem('last_sync');
+
   return (
     <div className="space-y-4">
-      {/* Alerta de registros locales pendientes de subir */}
+      {/* Alerta de sincronización offline */}
       {pendientesSync > 0 && (
         <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-amber-900">
             <Clock size={18} className="shrink-0 text-amber-600" />
             <p className="text-xs font-medium">
               Tienes <strong>{pendientesSync}</strong>{' '}
-              {pendientesSync === 1 ? 'registro guardado' : 'registros guardados'} localmente sin
-              subir a la nube.
+              {pendientesSync === 1 ? 'cambio local' : 'cambios locales'} sin subir a la nube.
             </p>
           </div>
           {isOnline && (
@@ -495,141 +309,142 @@ export default function DashboardPage({ user, isOnline, syncing, onSync }) {
         </div>
       )}
 
-      {/* Tarjeta Principal con términos coloquiales */}
-      <div className="bg-gradient-to-br from-teal-700 to-teal-900 text-white rounded-2xl p-5 shadow-md space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs uppercase tracking-wider text-teal-200 font-semibold">
-            Lo que te queda en caja
-          </span>
-          {lastSync && (
-            <span className="text-[11px] text-teal-200">Sincronizado: {lastSync}</span>
-          )}
-        </div>
-
-        <div className="flex items-baseline justify-between gap-2">
-          <p className="text-3xl font-extrabold">
-            {dineroLibreCaja < 0 ? '-' : ''}${Math.abs(dineroLibreCaja).toFixed(2)}
-          </p>
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${
-              dineroLibreCaja >= 0
-                ? 'bg-emerald-400/20 text-emerald-100'
-                : 'bg-rose-400/20 text-rose-100'
-            }`}
-          >
-            {dineroLibreCaja >= 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />}
-            {dineroLibreCaja >= 0 ? 'Vas ganando' : 'En contra'}
-          </span>
-        </div>
-
-        <div className="pt-3 border-t border-teal-600/70 flex items-center justify-between text-xs">
-          <div>
-            <span className="text-teal-200 block">Te deben clientes</span>
-            <strong className="text-base text-amber-300">${totalPorCobrar.toFixed(2)}</strong>
-          </div>
-          <div className="text-right">
-            <span className="text-teal-200 block">Tandas activas</span>
-            <strong className="text-base text-white">{tandasActivas.length}</strong>
-          </div>
-        </div>
-
-        {/* Acceso al resumen detallado de cuentas y gastos */}
-        <button
-          type="button"
-          onClick={() => setVista('resumen')}
-          className="w-full mt-1 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-teal-50 text-xs font-semibold flex items-center justify-between transition"
-        >
-          <span>Ver resumen detallado de cuentas y gastos</span>
-          <ChevronRight size={15} />
-        </button>
-      </div>
-
-      {/* KPIs secundarios */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm">
-          <p className="text-[11px] font-semibold text-slate-400 uppercase">Abonos Cobrados</p>
-          <p className="text-xl font-bold text-emerald-600 mt-1">
-            +${totalCobradoAbonos.toFixed(2)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">{abonos.length} pagos recibidos</p>
-        </div>
-
-        <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm">
-          <p className="text-[11px] font-semibold text-slate-400 uppercase">Gastos Totales</p>
-          <p className="text-xl font-bold text-rose-600 mt-1">-${totalGastos.toFixed(2)}</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">{gastos.length} egresos registrados</p>
-        </div>
-      </div>
-
-      {/* Recaudado en tandas de la persona administradora */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-center justify-between">
+      {/* Encabezado de Avisos Importantes */}
+      <div className="flex items-center justify-between">
         <div>
-          <p className="text-[11px] font-semibold text-slate-400 uppercase">
-            Recaudado en tandas
-          </p>
-          <p className="text-2xl font-bold text-teal-700 mt-0.5">
-            +${totalRecibidoAdminTandas.toFixed(2)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {misTurnosEntregados.length === 1
-              ? '1 turno recibido'
-              : `${misTurnosEntregados.length} turnos recibidos`}
+          <h2 className="text-lg font-bold text-slate-800">Avisos Importantes</h2>
+          <p className="text-xs text-slate-500">
+            Ordenados por fecha más próxima y monto · {avisosOrdenados.length}{' '}
+            {avisosOrdenados.length === 1 ? 'pendiente' : 'pendientes'}
           </p>
         </div>
-        <div className="p-3 rounded-2xl bg-teal-50 text-teal-700">
-          <Award size={24} />
-        </div>
+        {lastSync && <span className="text-[11px] text-slate-400">Sync: {lastSync}</span>}
       </div>
 
-      {/* Últimos Movimientos (Clickeable hacia el historial completo) */}
-      <div
-        onClick={() => setVista('movimientos')}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => e.key === 'Enter' && setVista('movimientos')}
-        className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3 cursor-pointer hover:border-teal-500 transition"
-      >
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-800">Movimientos Recientes</h3>
-          <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-teal-700">
-            Ver todos <ChevronRight size={14} />
-          </span>
-        </div>
-
-        {movimientosRecientes.length === 0 ? (
-          <p className="text-xs text-slate-400 text-center py-3">
-            Aún no hay movimientos registrados.
-          </p>
-        ) : (
-          <div className="space-y-2.5">
-            {movimientosRecientes.map((mov) => (
-              <div
-                key={mov.id}
-                className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0 gap-2"
-              >
-                <div className="flex items-start gap-2 min-w-0">
-                  {mov.tipo === 'INGRESO' ? (
-                    <ArrowUpRight size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <ArrowDownRight size={16} className="text-rose-600 shrink-0 mt-0.5" />
-                  )}
-                  <div className="min-w-0">
-                    <p className="text-slate-800 font-semibold truncate">{mov.titulo}</p>
-                    <p className="text-[11px] text-slate-400 truncate">{mov.subtitulo}</p>
-                  </div>
-                </div>
-                <span
-                  className={`font-bold shrink-0 ${
-                    mov.tipo === 'INGRESO' ? 'text-emerald-600' : 'text-rose-600'
-                  }`}
-                >
-                  {mov.tipo === 'INGRESO' ? '+' : '-'}${mov.monto.toFixed(2)}
-                </span>
-              </div>
-            ))}
+      {/* Feedback de activación de notificaciones */}
+      {mensajePush && (
+        <div
+          className={`p-3 rounded-2xl text-xs border flex items-start justify-between gap-2 ${
+            mensajePush.tipo === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {mensajePush.tipo === 'ok' ? (
+              <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-600" />
+            ) : (
+              <AlertCircle size={16} className="shrink-0 mt-0.5 text-rose-600" />
+            )}
+            <span>{mensajePush.texto}</span>
           </div>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={() => setMensajePush(null)}
+            className="font-bold text-slate-400 hover:text-slate-600"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Listado de Avisos */}
+      {avisosOrdenados.length === 0 ? (
+        <div className="bg-white rounded-2xl p-8 text-center border border-slate-200 space-y-2">
+          <CheckCircle2 size={34} className="mx-auto text-emerald-500" />
+          <p className="text-sm font-bold text-slate-700">¡Todo al día!</p>
+          <p className="text-xs text-slate-500">
+            No tienes cobros de clientes ni pagos de tandas pendientes por ahora.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {avisosOrdenados.map((aviso) => {
+            const esCobroCliente = aviso.tipo === 'COBRO_CLIENTE';
+            const esEntregaTanda = aviso.tipo === 'ENTREGA_TANDA';
+            const yaActivada = aviso.claveUnica && clavesActivadas.includes(aviso.claveUnica);
+            const cargandoEste = activandoClave === aviso.claveUnica;
+
+            const Icono = esCobroCliente ? HandCoins : esEntregaTanda ? Award : Repeat;
+            const badgeEstilo = esCobroCliente
+              ? 'bg-amber-100 text-amber-800'
+              : esEntregaTanda
+                ? 'bg-teal-100 text-teal-800'
+                : 'bg-indigo-100 text-indigo-800';
+
+            const etiquetaTipo = esCobroCliente
+              ? 'Cobro a cliente'
+              : esEntregaTanda
+                ? 'Turno / Entrega de tanda'
+                : 'Pago de tanda';
+
+            return (
+              <div
+                key={aviso.id}
+                onClick={() => irAApartado(aviso.tabDestino, aviso.payloadDestino)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) =>
+                  e.key === 'Enter' && irAApartado(aviso.tabDestino, aviso.payloadDestino)
+                }
+                className="bg-white rounded-2xl p-4 border border-slate-200 hover:border-teal-600 shadow-sm space-y-3 cursor-pointer transition"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className={`p-2.5 rounded-xl shrink-0 ${badgeEstilo}`}>
+                      <Icono size={19} />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <span
+                        className={`inline-block text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full ${badgeEstilo}`}
+                      >
+                        {etiquetaTipo}
+                      </span>
+                      <h3 className="text-sm font-bold text-slate-800 leading-snug">
+                        {aviso.titulo}
+                      </h3>
+                      <p className="text-xs text-slate-500">{aviso.subtitulo}</p>
+                    </div>
+                  </div>
+
+                  <ChevronRight size={18} className="text-slate-400 shrink-0 mt-1" />
+                </div>
+
+                {/* Pie de tarjeta: Acción directa + Botón Activar Notificación (2 días antes) */}
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-semibold text-teal-700">
+                    Toca para ir a {esCobroCliente ? 'Cobros' : 'Tandas'} →
+                  </span>
+
+                  {aviso.permiteNotificacion && (
+                    <button
+                      type="button"
+                      disabled={yaActivada || cargandoEste}
+                      onClick={(e) => handleActivarNotificacion(e, aviso)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                        yaActivada
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                          : 'bg-teal-700 hover:bg-teal-800 text-white shadow-2xs'
+                      }`}
+                    >
+                      {yaActivada ? (
+                        <>
+                          <BellRing size={14} /> Notificación activada (3 días)
+                        </>
+                      ) : (
+                        <>
+                          <Bell size={14} />
+                          {cargandoEste ? 'Activando...' : 'Activar notificación'}
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

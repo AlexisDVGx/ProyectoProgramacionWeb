@@ -1,6 +1,24 @@
 import { db } from '../db/dexieDb.js';
 import { apiRequest } from './api.js';
 
+const DELETIONS_KEY = 'offline_deletions_queue';
+
+const getEmptyQueue = () => ({ tandas: [], clientes: [], ventas: [], gastos: [] });
+
+export const encolarEliminacionOffline = (tipo, serverId) => {
+  if (!serverId) return;
+  try {
+    const actual = JSON.parse(localStorage.getItem(DELETIONS_KEY) || 'null') || getEmptyQueue();
+    if (!Array.isArray(actual[tipo])) actual[tipo] = [];
+    if (!actual[tipo].includes(serverId)) {
+      actual[tipo].push(serverId);
+    }
+    localStorage.setItem(DELETIONS_KEY, JSON.stringify(actual));
+  } catch (e) {
+    console.error('Error al encolar eliminación:', e);
+  }
+};
+
 export const syncWithServer = async () => {
   if (!navigator.onLine) {
     return { ok: false, offline: true, mensaje: 'Sin conexión. Guardado localmente.' };
@@ -9,7 +27,8 @@ export const syncWithServer = async () => {
   const token = localStorage.getItem('auth_token');
   if (!token) return { ok: false, mensaje: 'Sesión no iniciada.' };
 
-  // 1. Recolectar registros pendientes en IndexedDB
+  const eliminaciones = JSON.parse(localStorage.getItem(DELETIONS_KEY) || 'null') || getEmptyQueue();
+
   const [
     pendingClientes,
     pendingVentas,
@@ -26,7 +45,14 @@ export const syncWithServer = async () => {
     db.tandas.filter((t) => t.sync_status === 'pending' && t.estado === 'FINALIZADA').toArray(),
   ]);
 
+  const hayEliminaciones =
+    (eliminaciones.tandas?.length || 0) > 0 ||
+    (eliminaciones.clientes?.length || 0) > 0 ||
+    (eliminaciones.ventas?.length || 0) > 0 ||
+    (eliminaciones.gastos?.length || 0) > 0;
+
   const hayPendientes =
+    hayEliminaciones ||
     pendingClientes.length > 0 ||
     pendingVentas.length > 0 ||
     pendingAbonos.length > 0 ||
@@ -34,7 +60,6 @@ export const syncWithServer = async () => {
     pendingGastos.length > 0 ||
     pendingTandasFinalizadas.length > 0;
 
-  // 2. Subir lote pendiente al servidor si existe
   if (hayPendientes) {
     await apiRequest('/sync/push', {
       method: 'POST',
@@ -45,11 +70,12 @@ export const syncWithServer = async () => {
         tanda_pagos: pendingTandaPagos,
         gastos: pendingGastos,
         tandas_finalizadas: pendingTandasFinalizadas.map((t) => t.id).filter(Boolean),
+        eliminaciones,
       }),
     });
+    localStorage.removeItem(DELETIONS_KEY);
   }
 
-  // 3. Descargar estado actualizado desde PostgreSQL y refrescar IndexedDB
   const snapshot = await apiRequest('/sync/pull');
   const { clientes, ventas_credito, abonos, tandas, tanda_participantes, tanda_pagos, gastos } =
     snapshot.data;

@@ -1,6 +1,6 @@
 import { db } from '../db/dexieDb.js';
 import { apiRequest } from './api.js';
-import { syncWithServer } from './syncService.js';
+import { encolarEliminacionOffline, syncWithServer } from './syncService.js';
 
 const generarFolioLocal = (prefijo) =>
   `${prefijo}-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
@@ -52,11 +52,16 @@ export const editarClienteOfflineFirst = async (cliente, { nombre, telefono, not
 export const eliminarClienteOfflineFirst = async (cliente) => {
   await db.clientes.delete(cliente.local_id);
 
-  if (navigator.onLine && cliente.id) {
-    try {
-      await apiRequest(`/clientes/${cliente.id}`, { method: 'DELETE' });
-    } catch (err) {
-      console.error('Error al eliminar cliente en servidor:', err.message);
+  if (cliente.id) {
+    if (navigator.onLine) {
+      try {
+        await apiRequest(`/clientes/${cliente.id}`, { method: 'DELETE' });
+      } catch (err) {
+        encolarEliminacionOffline('clientes', cliente.id);
+        console.error('Error al eliminar cliente en servidor:', err.message);
+      }
+    } else {
+      encolarEliminacionOffline('clientes', cliente.id);
     }
   }
 };
@@ -88,6 +93,31 @@ export const crearVentaOfflineFirst = async ({ cliente, concepto, monto_total, f
     syncWithServer().catch((err) => console.error('Sync pendiente:', err.message));
   }
   return nuevaVenta;
+};
+
+export const eliminarVentaOfflineFirst = async (venta) => {
+  await db.transaction('rw', [db.ventas_credito, db.abonos], async () => {
+    if (venta.id) {
+      await db.abonos.where('venta_id').equals(venta.id).delete();
+    }
+    if (venta.sync_uuid) {
+      await db.abonos.where('venta_sync_uuid').equals(venta.sync_uuid).delete();
+    }
+    await db.ventas_credito.delete(venta.local_id);
+  });
+
+  if (venta.id) {
+    if (navigator.onLine) {
+      try {
+        await apiRequest(`/ventas/${venta.id}`, { method: 'DELETE' });
+      } catch (err) {
+        encolarEliminacionOffline('ventas', venta.id);
+        console.error('Error al eliminar venta en servidor:', err.message);
+      }
+    } else {
+      encolarEliminacionOffline('ventas', venta.id);
+    }
+  }
 };
 
 export const registrarAbonoOfflineFirst = async ({ venta, monto, notas }) => {
@@ -135,4 +165,28 @@ export const registrarAbonoOfflineFirst = async ({ venta, monto, notas }) => {
       estado: nuevoEstado,
     },
   };
+};
+
+export const eliminarAbonoOfflineFirst = async ({ venta, abono }) => {
+  const nuevoSaldo = Math.min(
+    Number(venta.monto_total),
+    Number((Number(venta.saldo_pendiente) + Number(abono.monto)).toFixed(2))
+  );
+  const nuevoEstado = nuevoSaldo > 0 ? 'PENDIENTE' : 'LIQUIDADO';
+
+  await db.transaction('rw', [db.ventas_credito, db.abonos], async () => {
+    await db.abonos.delete(abono.local_id);
+    await db.ventas_credito.update(venta.local_id, {
+      saldo_pendiente: nuevoSaldo.toFixed(2),
+      estado: nuevoEstado,
+    });
+  });
+
+  if (navigator.onLine && venta.id && abono.id) {
+    try {
+      await apiRequest(`/ventas/${venta.id}/abonos/${abono.id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.error('Error al eliminar abono en servidor:', err.message);
+    }
+  }
 };

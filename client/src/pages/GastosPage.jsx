@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { db } from '../db/dexieDb.js';
 import { crearGastoOfflineFirst, eliminarGastoOfflineFirst } from '../services/tandasYGastosService.js';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal.jsx';
 
 const CATEGORIAS_CONFIG = {
   SURTIDO: {
@@ -36,6 +37,7 @@ export default function GastosPage() {
 
   const [filtroCategoria, setFiltroCategoria] = useState('TODOS');
   const [modalAbierto, setModalAbierto] = useState(false);
+  const [gastoPorEliminar, setGastoPorEliminar] = useState(null);
   const [error, setError] = useState('');
   const [form, setForm] = useState({
     categoria: 'SURTIDO',
@@ -68,15 +70,14 @@ export default function GastosPage() {
     }
   };
 
-  const handleEliminar = async (gasto) => {
-    if (confirm(`¿Eliminar el gasto "${gasto.descripcion}" por $${Number(gasto.monto).toFixed(2)}?`)) {
-      await eliminarGastoOfflineFirst(gasto);
-    }
+  const confirmarEliminarGasto = async () => {
+    if (!gastoPorEliminar) return;
+    await eliminarGastoOfflineFirst(gastoPorEliminar);
+    setGastoPorEliminar(null);
   };
 
   return (
     <div className="space-y-4">
-      {/* Encabezado */}
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-bold text-slate-800">Control de Gastos</h2>
@@ -94,11 +95,14 @@ export default function GastosPage() {
         </button>
       </div>
 
-      {/* Tarjeta resumen de categoría seleccionada */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-center justify-between">
         <div>
           <p className="text-xs text-slate-500">
-            Total acumulado ({filtroCategoria === 'TODOS' ? 'Todas las categorías' : CATEGORIAS_CONFIG[filtroCategoria].label})
+            Total acumulado (
+            {filtroCategoria === 'TODOS'
+              ? 'Todas las categorías'
+              : CATEGORIAS_CONFIG[filtroCategoria].label}
+            )
           </p>
           <p className="text-2xl font-bold text-rose-600 mt-0.5">${totalFiltrado.toFixed(2)}</p>
         </div>
@@ -107,7 +111,6 @@ export default function GastosPage() {
         </span>
       </div>
 
-      {/* Filtros */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {[
           { id: 'TODOS', label: 'Todos' },
@@ -129,7 +132,6 @@ export default function GastosPage() {
         ))}
       </div>
 
-      {/* Lista de Gastos */}
       {gastosFiltrados.length === 0 ? (
         <div className="bg-white rounded-2xl p-8 text-center border border-slate-200">
           <p className="text-slate-500 text-sm">No hay gastos registrados en esta categoría.</p>
@@ -151,7 +153,9 @@ export default function GastosPage() {
                   </div>
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${config.badgeClass}`}>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${config.badgeClass}`}
+                      >
                         {config.label}
                       </span>
                       {gasto.sync_status === 'pending' ? (
@@ -172,7 +176,7 @@ export default function GastosPage() {
                     -${Number(gasto.monto).toFixed(2)}
                   </span>
                   <button
-                    onClick={() => handleEliminar(gasto)}
+                    onClick={() => setGastoPorEliminar(gasto)}
                     className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
                     title="Eliminar gasto"
                   >
@@ -184,6 +188,20 @@ export default function GastosPage() {
           })}
         </div>
       )}
+
+      {/* Modal Confirmar Eliminación de Gasto */}
+      <ConfirmDeleteModal
+        abierto={Boolean(gastoPorEliminar)}
+        titulo="¿Eliminar este gasto?"
+        mensaje="Se quitará este egreso de tu registro de gastos."
+        detalle={
+          gastoPorEliminar
+            ? `${gastoPorEliminar.descripcion} (-$${Number(gastoPorEliminar.monto).toFixed(2)})`
+            : ''
+        }
+        onCancelar={() => setGastoPorEliminar(null)}
+        onConfirmar={confirmarEliminarGasto}
+      />
 
       {/* Modal Nuevo Gasto */}
       {modalAbierto && (

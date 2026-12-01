@@ -76,6 +76,15 @@ export default function App() {
     }
   }, [user, isOnline, publicMatch, handleSync]);
 
+  useEffect(() => {
+  const handleNav = (e) => {
+    if (e.detail?.tab) setActiveTab(e.detail.tab);
+  };
+  window.addEventListener('app:navigate', handleNav);
+  return () => window.removeEventListener('app:navigate', handleNav);
+  }, []);
+
+
   if (publicMatch) {
     return <EstadoCuentaPublico token={publicMatch[1]} />;
   }
@@ -301,7 +310,7 @@ export default function App() {
           <DashboardPage
             key={inicioResetKey}
             user={user}
-            onNavigate={setActiveTab}
+            onNavigate={(tab) => setActiveTab(tab)}
             isOnline={isOnline}
             syncing={syncing}
             onSync={handleSync}

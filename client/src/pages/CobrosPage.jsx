@@ -8,13 +8,20 @@ import {
   ChevronDown,
   ChevronUp,
   MessageCircle,
+  FileText,
+  Trash2,
   X,
 } from 'lucide-react';
 import { db } from '../db/dexieDb.js';
-import { crearVentaOfflineFirst, registrarAbonoOfflineFirst } from '../services/cobrosService.js';
-import { FileText } from 'lucide-react';
+import {
+  crearVentaOfflineFirst,
+  eliminarAbonoOfflineFirst,
+  eliminarVentaOfflineFirst,
+  registrarAbonoOfflineFirst,
+} from '../services/cobrosService.js';
 import { generarComprobanteAbonoPDF } from '../services/pdfReceiptService.js';
 import { obtenerTelefonoWhatsApp } from '../utils/phoneUtils.js';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal.jsx';
 
 export default function CobrosPage() {
   const clientes = useLiveQuery(() => db.clientes.orderBy('nombre').toArray(), [], []);
@@ -23,6 +30,10 @@ export default function CobrosPage() {
 
   const [filtroEstado, setFiltroEstado] = useState('PENDIENTE');
   const [ventaExpandida, setVentaExpandida] = useState(null);
+
+  // Confirmaciones de borrado
+  const [ventaPorEliminar, setVentaPorEliminar] = useState(null);
+  const [abonoPorEliminar, setAbonoPorEliminar] = useState(null); // { venta, abono }
 
   // Modal Nueva Venta
   const [modalVenta, setModalVenta] = useState(false);
@@ -105,23 +116,34 @@ export default function CobrosPage() {
     }
   };
 
+  const confirmarEliminarVenta = async () => {
+    if (!ventaPorEliminar) return;
+    await eliminarVentaOfflineFirst(ventaPorEliminar);
+    setVentaPorEliminar(null);
+  };
+
+  const confirmarEliminarAbono = async () => {
+    if (!abonoPorEliminar) return;
+    await eliminarAbonoOfflineFirst(abonoPorEliminar);
+    setAbonoPorEliminar(null);
+  };
+
   const abrirWhatsAppEstado = (cliente, venta) => {
-  if (!cliente) return;
-  const telefonoE164 = obtenerTelefonoWhatsApp(cliente.telefono);
-  const linkPublico = `${window.location.origin}/estado-cuenta/${cliente.token_acceso}`;
-  const mensaje = encodeURIComponent(
-    `Hola ${cliente.nombre}, te comparto el resumen de tu compra "${venta.concepto}" (Total: $${Number(
-      venta.monto_total
-    ).toFixed(2)}). Tu saldo pendiente actual es de $${Number(venta.saldo_pendiente).toFixed(
-      2
-    )}. Consulta tus recibos aquí: ${linkPublico}`
-  );
-  window.open(`https://wa.me/${telefonoE164}?text=${mensaje}`, '_blank');
-};
+    if (!cliente) return;
+    const telefonoE164 = obtenerTelefonoWhatsApp(cliente.telefono);
+    const linkPublico = `${window.location.origin}/estado-cuenta/${cliente.token_acceso}`;
+    const mensaje = encodeURIComponent(
+      `Hola ${cliente.nombre}, te comparto el resumen de tu compra "${venta.concepto}" (Total: $${Number(
+        venta.monto_total
+      ).toFixed(2)}). Tu saldo pendiente actual es de $${Number(venta.saldo_pendiente).toFixed(
+        2
+      )}. Consulta tus recibos aquí: ${linkPublico}`
+    );
+    window.open(`https://wa.me/${telefonoE164}?text=${mensaje}`, '_blank');
+  };
 
   return (
     <div className="space-y-4">
-      {/* Cabecera */}
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-bold text-slate-800">Cobros y Fiados</h2>
@@ -139,7 +161,6 @@ export default function CobrosPage() {
         </button>
       </div>
 
-      {/* Filtros de Estado */}
       <div className="flex rounded-xl bg-slate-200/70 p-1">
         {[
           { id: 'PENDIENTE', label: 'Pendientes' },
@@ -158,7 +179,6 @@ export default function CobrosPage() {
         ))}
       </div>
 
-      {/* Tarjetas de Ventas */}
       {ventasFiltradas.length === 0 ? (
         <div className="bg-white rounded-2xl p-8 text-center border border-slate-200">
           <p className="text-slate-500 text-sm">No hay cuentas en esta categoría.</p>
@@ -190,26 +210,35 @@ export default function CobrosPage() {
                     <p className="text-[11px] text-slate-400 mt-0.5">Fecha: {venta.fecha_venta}</p>
                   </div>
 
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${
-                      venta.estado === 'LIQUIDADO'
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
-                  >
-                    {venta.estado === 'LIQUIDADO' ? (
-                      <>
-                        <CheckCircle2 size={13} /> Liquidado
-                      </>
-                    ) : (
-                      <>
-                        <Clock size={13} /> Pendiente
-                      </>
-                    )}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${
+                        venta.estado === 'LIQUIDADO'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {venta.estado === 'LIQUIDADO' ? (
+                        <>
+                          <CheckCircle2 size={13} /> Liquidado
+                        </>
+                      ) : (
+                        <>
+                          <Clock size={13} /> Pendiente
+                        </>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setVentaPorEliminar(venta)}
+                      title="Eliminar cuenta"
+                      className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Barra de progreso y montos */}
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-500">
@@ -228,7 +257,6 @@ export default function CobrosPage() {
                   </div>
                 </div>
 
-                {/* Botones de Acción */}
                 <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                   {venta.estado === 'PENDIENTE' ? (
                     <button
@@ -262,7 +290,6 @@ export default function CobrosPage() {
                   </div>
                 </div>
 
-                {/* Historial desplegable de abonos */}
                 {expandida && (
                   <div className="bg-slate-50 rounded-xl p-3 space-y-2 border border-slate-200/70">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -287,7 +314,7 @@ export default function CobrosPage() {
                               <p className="text-[11px] text-slate-500">{abono.notas}</p>
                             )}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <span className="font-bold text-emerald-600">
                               +${Number(abono.monto).toFixed(2)}
                             </span>
@@ -305,6 +332,14 @@ export default function CobrosPage() {
                             >
                               <FileText size={12} /> PDF
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => setAbonoPorEliminar({ venta, abono })}
+                              title="Eliminar abono"
+                              className="p-1 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 size={13} />
+                            </button>
                           </div>
                         </div>
                       ))
@@ -316,6 +351,36 @@ export default function CobrosPage() {
           })}
         </div>
       )}
+
+      {/* Confirmación de eliminación de Venta/Fiado */}
+      <ConfirmDeleteModal
+        abierto={Boolean(ventaPorEliminar)}
+        titulo="¿Eliminar esta cuenta por cobrar?"
+        mensaje="Se borrará la venta a crédito junto con todos sus abonos asociados."
+        detalle={
+          ventaPorEliminar
+            ? `${ventaPorEliminar.concepto} ($${Number(ventaPorEliminar.monto_total).toFixed(2)})`
+            : ''
+        }
+        onCancelar={() => setVentaPorEliminar(null)}
+        onConfirmar={confirmarEliminarVenta}
+      />
+
+      {/* Confirmación de eliminación de Abono individual */}
+      <ConfirmDeleteModal
+        abierto={Boolean(abonoPorEliminar)}
+        titulo="¿Eliminar este abono?"
+        mensaje="El monto de este abono se sumará nuevamente al saldo pendiente de la cuenta."
+        detalle={
+          abonoPorEliminar
+            ? `Folio ${abonoPorEliminar.abono.folio} · $${Number(
+                abonoPorEliminar.abono.monto
+              ).toFixed(2)}`
+            : ''
+        }
+        onCancelar={() => setAbonoPorEliminar(null)}
+        onConfirmar={confirmarEliminarAbono}
+      />
 
       {/* Modal Registrar Nueva Venta a Crédito */}
       {modalVenta && (

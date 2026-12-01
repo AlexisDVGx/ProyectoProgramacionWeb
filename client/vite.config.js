@@ -9,9 +9,9 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['pwa-icon.svg'],
+      includeAssets: ['pwa-icon.svg', 'sw-push.js'],
       devOptions: {
-        enabled: true, // Permite probar la PWA y el modo offline en desarrollo
+        enabled: true,
       },
       manifest: {
         name: 'Aromas y Bienestar - Gestión Móvil',
@@ -33,6 +33,7 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        importScripts: ['sw-push.js'],
       },
     }),
   ],

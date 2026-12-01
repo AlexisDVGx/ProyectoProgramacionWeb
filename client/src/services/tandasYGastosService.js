@@ -1,6 +1,6 @@
 import { db } from '../db/dexieDb.js';
 import { apiRequest } from './api.js';
-import { syncWithServer } from './syncService.js';
+import { encolarEliminacionOffline, syncWithServer } from './syncService.js';
 
 const generarFolioTanda = () =>
   `TND-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
@@ -13,41 +13,8 @@ export const normalizarTexto = (texto = '') =>
     .trim();
 
 // ============================================================================
-// OPERACIONES DE TANDAS
+// OPERACIONES DE TANDAS (100% independientes del catálogo de clientes)
 // ============================================================================
-
-export const asegurarClienteAdmin = async (usuario) => {
-  if (!usuario?.nombre) {
-    throw new Error('No se encontró el nombre de la cuenta administradora.');
-  }
-
-  const nombreNormalizado = normalizarTexto(usuario.nombre);
-  const existentes = await db.clientes.toArray();
-  const encontrado = existentes.find((c) => normalizarTexto(c.nombre) === nombreNormalizado);
-
-  if (encontrado && encontrado.id) {
-    return encontrado;
-  }
-
-  if (!navigator.onLine) {
-    throw new Error('Conéctate a internet para registrarte automáticamente en el directorio.');
-  }
-
-  await apiRequest('/clientes', {
-    method: 'POST',
-    body: JSON.stringify({
-      nombre: usuario.nombre.trim(),
-      telefono: '0000000000',
-      notas: 'Administrador de tanda',
-      token_acceso: crypto.randomUUID(),
-    }),
-  });
-
-  await syncWithServer();
-
-  const actualizados = await db.clientes.toArray();
-  return actualizados.find((c) => normalizarTexto(c.nombre) === nombreNormalizado);
-};
 
 export const crearTandaOnline = async ({
   nombre,
@@ -71,7 +38,9 @@ export const crearTandaOnline = async ({
     total_rondas: participantes.length,
     fecha_inicio,
     participantes: participantes.map((p, index) => ({
-      cliente_id: p.cliente_id,
+      cliente_id: p.cliente_id || null,
+      nombre: p.nombre.trim(),
+      telefono: p.telefono.trim(),
       numero_turno: index + 1,
       fecha_entrega_estimada: p.fecha_entrega_estimada,
     })),
@@ -84,6 +53,33 @@ export const crearTandaOnline = async ({
 
   await syncWithServer();
   return res.tanda;
+};
+
+export const eliminarTandaOfflineFirst = async (tanda) => {
+  await db.transaction('rw', [db.tandas, db.tanda_participantes, db.tanda_pagos], async () => {
+    if (tanda.id) {
+      const parts = await db.tanda_participantes.where('tanda_id').equals(tanda.id).toArray();
+      const partIds = parts.map((p) => p.id).filter(Boolean);
+      if (partIds.length > 0) {
+        await db.tanda_pagos.where('participante_id').anyOf(partIds).delete();
+      }
+      await db.tanda_participantes.where('tanda_id').equals(tanda.id).delete();
+    }
+    await db.tandas.delete(tanda.local_id);
+  });
+
+  if (tanda.id) {
+    if (navigator.onLine) {
+      try {
+        await apiRequest(`/tandas/${tanda.id}`, { method: 'DELETE' });
+      } catch (err) {
+        encolarEliminacionOffline('tandas', tanda.id);
+        console.error('Error al eliminar tanda en servidor:', err.message);
+      }
+    } else {
+      encolarEliminacionOffline('tandas', tanda.id);
+    }
+  }
 };
 
 export const registrarPagoTandaOfflineFirst = async ({ tanda, participante, numero_ronda }) => {
@@ -185,11 +181,16 @@ export const crearGastoOfflineFirst = async ({ categoria, descripcion, monto, fe
 export const eliminarGastoOfflineFirst = async (gasto) => {
   await db.gastos.delete(gasto.local_id);
 
-  if (navigator.onLine && gasto.id) {
-    try {
-      await apiRequest(`/gastos/${gasto.id}`, { method: 'DELETE' });
-    } catch (err) {
-      console.error('Error al eliminar gasto en servidor:', err.message);
+  if (gasto.id) {
+    if (navigator.onLine) {
+      try {
+        await apiRequest(`/gastos/${gasto.id}`, { method: 'DELETE' });
+      } catch (err) {
+        encolarEliminacionOffline('gastos', gasto.id);
+        console.error('Error al eliminar gasto en servidor:', err.message);
+      }
+    } else {
+      encolarEliminacionOffline('gastos', gasto.id);
     }
   }
 };
